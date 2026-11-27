@@ -1,5 +1,18 @@
+import hashlib
+import json
+
 import pytest
-from hbi.phase_a_ledger_writer import MemoryLedger, digest, plan_test, write_test, write_live, FORMULA, HEADERS
+
+from hbi.phase_a_ledger_writer import (
+    FORMULA,
+    HEADERS,
+    MemoryLedger,
+    digest,
+    plan_test,
+    positions_from_collector,
+    write_live,
+    write_test,
+)
 
 
 def inputs():
@@ -29,10 +42,53 @@ def inputs():
     return p,e,v,digest(p),{n:{"post":n,"distance_m":2140} for n in (1,2,3)}
 
 
+@pytest.mark.parametrize("change", [None, "missing_post", "wrong_offset", "wrong_identity", "tampered"])
+def test_collector_positions_require_exact_full_field_evidence(change):
+    packet, *_ = inputs()
+    source = packet["selected"]["source_pack"]
+    meeting = "TEST_NR_2026-11-27"
+    source["program"] = {"race": {"meeting_id": meeting, "race_number": 1, "distance_m": 2140}}
+    starts = [
+        {"startNumber": n, "raceNumber": 1, "raceKey": f"{meeting}#1",
+         "horseName": f"Horse {n}", "horseRegistrationNumber": f"ID{n}",
+         "extraDistance": 20 if n > 1 else 0}
+        for n in (1, 2, 3)
+    ]
+    detail = [dict(r, postPosition=post) for r, post in zip(starts, (1, 1, 2), strict=True)]
+    if change == "missing_post":
+        detail[1]["postPosition"] = None
+    if change == "wrong_offset":
+        detail[1]["extraDistance"] = 0
+    if change == "wrong_identity":
+        detail[1]["horseRegistrationNumber"] = "different"
+    race_bytes = json.dumps({"success": True, "result": [
+        {"raceNumber": 1, "distance": 2140, "starts": detail},
+    ]}).encode()
+    starts_bytes = json.dumps({"success": True, "result": {"1": starts}}).encode()
+    source["official_roster"]["starts_source"]["sha256"] = hashlib.sha256(starts_bytes).hexdigest()
+    source["source_receipts"] = [{
+        "url": f"https://www.rikstoto.no/api/game/program/{meeting}/V/trot/1",
+        "status": "JSON_OK", "sha256": hashlib.sha256(race_bytes).hexdigest(),
+        "at_utc": "2026-11-27T08:00:30Z",
+    }]
+    if change == "tampered":
+        race_bytes += b" "
+    if change:
+        with pytest.raises(ValueError):
+            positions_from_collector(packet, race_bytes, starts_bytes)
+    else:
+        assert positions_from_collector(packet, race_bytes, starts_bytes) == {
+            1: {"post": 1, "distance_m": 2140},
+            2: {"post": 1, "distance_m": 2160},
+            3: {"post": 2, "distance_m": 2160},
+        }
+
+
 def test_complete_and_idempotent():
     a=MemoryLedger(); i=inputs()
     assert write_test(a,*i)["status"] == "WRITE_CONFIRMED"
     before=a.read()
+    assert before["RaceAssessments"][0]["assessment_status"] == "TEST_ONLY"
     assert len(before["RaceFieldSnapshots"]) == 3
     assert {r["scratch_state"] for r in before["RaceFieldSnapshots"]} == {"ACTIVE","SCRATCHED"}
     assert write_test(a,*i)["status"] == "ALREADY_WRITTEN_VERIFIED"

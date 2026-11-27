@@ -7,6 +7,8 @@ import re
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 
+from .phase_a_contract import _name
+
 HEADERS = {
     "RaceAssessments": "assessment_id race_id assessed_at_iso assessment_epoch_utc scheduled_start_epoch_utc non_scratched_horses horses_really_assessed fullfield_scratches_QA race_shape_documented data_score_25 shape_score_20 mispricing_score_30 liquidity_score_15 fit_score_10 total_score_formula score_bounds_QA_formula A_WATCH_GATE_formula FULL_RACE_QA_formula candidate_horse_no candidate_horse_name mispricing_hypothesis counterargument race_shape_summary source_url source_observed_at_iso assessment_status notes freeze_ref pilot_id STATUS_QA_consistent_formula assessment_ISO_epoch_QA field_snapshot_id strict_roster_qa_formula".split(),
     "RaceFieldSnapshots": "field_snapshot_id race_id horse_no horse_name post distance_m scratch_state driver trainer source_uri observed_at_iso observed_epoch_utc scheduled_start_epoch_utc equipment_asof field_version source_kind member_key_formula unique_member_QA_formula official_prestart_QA_formula notes observed_ISO_epoch_QA".split(),
@@ -44,6 +46,53 @@ def row(sheet, **fields):
     require(set(fields) <= set(headers), "UNKNOWN_COLUMN")
     require(not any(headers[i] in fields for i in FORMULA.get(sheet, ())), "FORMULA_WRITE")
     return fields
+
+
+def positions_from_collector(packet, race_bytes, starts_bytes):
+    """Resolve post and individual distance from exact Collector response bytes."""
+    source = packet["selected"]["source_pack"]
+    program = source["program"]["race"]
+    roster = source["official_roster"]
+    meeting, race = program["meeting_id"], program["race_number"]
+    url = f"https://www.rikstoto.no/api/game/program/{meeting}/V/trot/{race}"
+    receipts = [r for r in source["source_receipts"] if r["url"] == url]
+    require(len(receipts) == 1, "RACE_POSITION_RECEIPT_MISSING")
+    receipt = receipts[0]
+    require(receipt["status"] == "JSON_OK"
+            and receipt["sha256"] == hashlib.sha256(race_bytes).hexdigest()
+            and roster["starts_source"]["sha256"] == hashlib.sha256(starts_bytes).hexdigest(),
+            "RACE_POSITION_SOURCE_HASH")
+    require(stamp(receipt["at_utc"]) <= stamp(packet["reference_utc"]),
+            "RACE_POSITION_SOURCE_FUTURE")
+    race_response, starts_response = json.loads(race_bytes), json.loads(starts_bytes)
+    require(race_response["success"] is True and starts_response["success"] is True
+            and len(race_response["result"]) == 1, "RACE_POSITION_RESPONSE")
+    detail = race_response["result"][0]
+    base = detail["distance"]
+    require(detail["raceNumber"] == race and type(base) is int and base > 0
+            and base == program["distance_m"], "RACE_POSITION_IDENTITY")
+    starts = starts_response["result"][str(race)]
+    by_number = {item["startNumber"]: item for item in starts}
+    runners = {r["start_number"]: r for r in roster["runners"]}
+    require(len(by_number) == len(starts) and by_number.keys() == runners.keys(), "FULL_FIELD")
+    positions = {}
+    for runner in detail["starts"]:
+        n, post, extra = runner["startNumber"], runner["postPosition"], runner["extraDistance"]
+        require(type(n) is int and n in by_number and n not in positions, "RACE_POSITION_IDENTITY")
+        official = by_number[n]
+        identity = runner["horseRegistrationNumber"]
+        require(official["raceKey"] == f"{meeting}#{race}"
+                and official["raceNumber"] == race
+                and isinstance(identity, str) and bool(identity.strip())
+                and identity == official["horseRegistrationNumber"]
+                and _name(runner["horseName"]) == _name(official["horseName"])
+                == _name(runners[n]["horse_name"]), "RACE_POSITION_IDENTITY")
+        require(type(post) is int and post > 0 and type(extra) is int and extra >= 0
+                and type(official["extraDistance"]) is int and extra == official["extraDistance"],
+                "POSITION_OR_DRIVER_UNKNOWN")
+        positions[n] = {"post": post, "distance_m": base + extra}
+    require(positions.keys() == runners.keys(), "FULL_FIELD")
+    return positions
 
 
 def prepare_test(packet, envelope, expected_sha, rechecks, reference_time, positions):
@@ -106,7 +155,8 @@ def plan_test(packet, envelope, result, expected_sha, positions):
     aid, fid, rid = (p + ident for p in ("ASSESS_TEST_", "FIELD_TEST_", "RUN_TEST_"))
     observed = min(times)
     uri = receipts[0]["url"]
-    notes = json.dumps({"mode": "TEST_ONLY", "packet": expected_sha, "draft": result["draft_sha256"],
+    notes = json.dumps({"mode": "TEST_ONLY", "classification_preview": result["classification_preview"],
+                        "packet": expected_sha, "draft": result["draft_sha256"],
                         "receipts": receipts, "draft_body": draft}, ensure_ascii=False, sort_keys=True)
     fields = []
     for runner in sorted(runners, key=lambda r: r["start_number"]):
@@ -128,7 +178,7 @@ def plan_test(packet, envelope, result, expected_sha, positions):
         candidate_horse_no=int(choice["selection_id"]), candidate_horse_name=choice["horse_name"],
         mispricing_hypothesis=choice["hypothesis"], counterargument=choice["counterargument"],
         race_shape_summary=draft["race_shape"], source_url=uri, source_observed_at_iso=iso(observed),
-        assessment_status="FULLY_ASSESSED" if result["classification_preview"] == "A_WATCH" else "BELOW_THRESHOLD",
+        assessment_status="TEST_ONLY",
         notes=notes, freeze_ref="TEST_ONLY_" + ident, pilot_id="006B_TEST_ONLY", field_snapshot_id=fid)
     return {"RaceAssessments": [assessment], "RaceFieldSnapshots": fields,
         "RunLog": [row("RunLog", run_id=rid, run_time_iso=iso(now), timezone="Europe/Oslo", identified_races=1,
@@ -184,6 +234,19 @@ def result(status, reason=""):
 
 def write_live(*args, **kwargs):
     return result("VALIDATION_FAILED", "LIVE_FINALIZER_NOT_IMPLEMENTED")
+
+
+def write_collector_replay(adapter, packet, envelope, *, expected_sha, rechecks,
+                           reference_time, race_bytes, starts_bytes):
+    """Run the real finalizer and source-bound writer with local authority only."""
+    from .phase_a_finalizer import evaluate_test_candidate
+
+    validated = evaluate_test_candidate(
+        packet, envelope, expected_packet_sha256=expected_sha, rechecks=rechecks,
+        reference_time=reference_time,
+    )
+    positions = positions_from_collector(packet, race_bytes, starts_bytes)
+    return validated, write_test(adapter, packet, envelope, validated, expected_sha, positions)
 
 
 def write_test(adapter, packet, envelope, validated, expected_sha, positions):
