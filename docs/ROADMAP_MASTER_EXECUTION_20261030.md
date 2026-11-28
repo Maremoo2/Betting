@@ -1,5 +1,11 @@
 # Betting HQ – master-roadmap og gjennomføringsstatus
 
+## V1 · Automatisk markedsfri DRAFT-pilot 28. november 2026
+
+- Første CLI-pilot brukte ordinær [Collector-run 46156775577](https://github.com/Maremoo2/rikstoto-program-collector/actions/runs/46156775577). For Solvalla løp 12 analyserte den seks aktive hester, utelot den strøkne og bestod eksisterende 006A-validator kl. 15:56:39 Oslo, før cutoff 16:22:29. DRAFT-SHA-256 `a6dd47468afff847dc93ebf1edb98342d8dbaad2431a3339700e8d99a3a3ee33`. Foreløpig score 32/100. Ingen operativ frys eller Ledger-skriving.
+- [PR #227](https://github.com/Maremoo2/Betting/pull/227) samler eksisterende DRAFT-kontrakt, offline-finalizer og lokal writer. Ingen endring i workflow, Champion, cutoff eller produksjonsautoritet. Eksisterende Ledger-formler og readback-port må fortsatt demonstreres i en særskilt godkjent operativ kjøring.
+- Velg direkte autentisert Collector-kilde og innlogget Codex CLI for V1-piloten. Lokal planlagt kjøring krever at den eksisterende brukerøkten og maskinen er tilgjengelige. GitHub Actions har ingen verifisert tilgang til denne CLI-innloggingen. Scheduled ChatGPT-piloten stoppet på `ORIGINAL_ARCHIVE_BYTES_UNAVAILABLE`.
+
 ## Gjeldende V1-utførelse – oppdatert 28. november 2026
 
 Roadmapen V1 → V1.1 → V2 → V2.1 → V3 og eksisterende DONE-kriterier beholdes.
