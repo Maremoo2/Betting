@@ -1,5 +1,116 @@
 # Betting HQ – master-roadmap og gjennomføringsstatus
 
+## Gjeldende V1-utførelse – oppdatert 28. november 2026
+
+Roadmapen V1 → V1.1 → V2 → V2.1 → V3 og eksisterende DONE-kriterier beholdes.
+Eldre daterte notater nedenfor er revisjonsbevis, ikke gjeldende aktiveringsstatus.
+
+- **V1 implementert/verifisert:** #230 er eiermerget til
+  `35618688df0cf0966cfd7d4b942f24e2cb96d05d`. Faktisk main-CI `46046557444`
+  har teknisk akseptanse og uavhengig SQLite-readback PASS, Ruff PASS og
+  2572 passed /119 skipped. Historisk kontroll er fortsatt FAIL: alle ni
+  grupper rapporterer de nøyaktig 16 godkjente SOURCE_UNRECOVERABLE-originalene.
+  Fire obligatoriske branch-protection-sjekker håndheves også for administratorer.
+- **V1 rapportering aktivert med HQ-mandat:** Eksisterende private workflow
+  `419038377`, `hq-nordic-acceptance.yml`, er aktivert med
+  `HQ_DAILY_REPORT_ENABLED=true`, daglig 23:50 Europe/Oslo. Første faktiske
+  scheduled execution `46079483705` startet 27. november kl. 23:55:11 Oslo
+  og fullførte PASS. GITHUB_TOKEN er tilstrekkelig;
+  ingen ny scheduler, tjeneste, token eller e-postutsendelse. Privat main-test
+  `46047235244` PASS: 37 løp /28 komplette Collector-felt /8 eksisterende
+  forskningsfrys /83 hesteprediksjoner /7 samtidige WIN-felt /15 resultatkoblinger
+  /7 skårbare modellpar /0 PIT. Snapshotet er ikke en fullført heldagsakseptanse.
+- **Observerte ordinære resultater:** Privat main
+  `40fd361757330e303d25087fd9abf349a97a847f` produserte den planlagte
+  27. november-rapporten med 37 løp /28 Collector-felt /14 forskningsfrys
+  /153 hesteprediksjoner /14 samtidige WIN-felt /37 resultatkoblinger
+  /14 skårbare modellpar /0 PIT. Artefakt `15236421291`, ZIP SHA-256
+  `81b1e27297eaf9c1bcf84bdc2e10c82ea62fd77f321946d9b72019eac2f0f5a6`;
+  167 kildearkivpinner og ingen dupliserte fysiske løp. Markedssannsynlighet
+  vises fra komplett samtidig WIN, ellers som utilgjengelig. Privat #5 er
+  merget etter 11 tester og autentisk automatisk rapporttest PASS.
+- **Retting på main:** #231 er merget til
+  `bb994e1d452e9e8e2aef50e149f5528f4f8c6011`. PR- og main-CI
+  (`46051539636` / `46052330690`) har Ruff, 2593 passed /119 skipped,
+  teknisk akseptanse og uavhengig readback PASS. Samlet CI er fortsatt
+  FAIL på den separat rapporterte historiske kildegjelden. Ingen ny
+  historisk akseptanseunntak eller kildehash ble innført.
+- **V1 konkret datakjedefeil:** CORE-003 valgte bare morgenkjøringer med
+  event=schedule og overså eksisterende automatiske Collector-oppfriskninger
+  med event=workflow_dispatch fra GitHub Actions-boten. Rettingen validerer
+  repository, main, workflow-ID, aktør og reelle tilgjengelighetstider.
+  Originalverifiserte senere strykningsversjoner bevares append-only; endret
+  identitet, gjeninnsetting, ufullstendig felt og ukjente/sene kilder blokkerer.
+  Autentisk åtteløps-replay på samme arkiverte SQLite gir 0→1
+  forskningskvalifiserte felt (Gävle 3, 11 aktive); 0 nye prediksjoner og 0 PIT.
+  Dette er retrospektiv teknisk validering, ikke et nytt førstartfrys.
+  Etter merge har ordinære schedule-kjøringer `46052466955`, `46054724266`,
+  `46056588645`, `46059439164` og `46062058293` produsert fem verifiserte
+  før-T−4-frys for Gävle 6–10 (60 hester). Gävle 6 hadde også et eldre frys;
+  fire nye fysiske modellfelt/48 hester tilkom etter snapshotet med 10/105.
+  Dette er operativ evidens, ikke et kausalt mål på forbedringen fra kodeendringen.
+  Ingen av disse forskningsfeltene er uavhengig PIT-sertifisert.
+- **PR-konsolidering:** #228s kildearkivdel er erstattet av #230. Unik
+  historikkvalidering, sannsynlighetskontroll, paper-prisdiagnostikk og
+  resultat/CLV-endringer er bevart, ikke bulk-merget. Private #3s eksportør og
+  tester finnes byteidentisk i #2; #3 er lukket uten sletting av gren eller
+  unik revisjonsdokumentasjon. Forskningsstakken #221–226 og #227/#229 beholdes
+  adskilt uten grønn integrasjon mot dagens main. Ingen kildegjeld skjules.
+- **V1.1:** Varslingskode finnes i privat #1; ekstern levering og SMTP er ikke
+  godkjent/aktivert. V1 har nå observert ordinær scheduled rapportkjøring,
+  men mangler fortsatt komplett datakvalifisering og alle obligatoriske
+  operative/P0-kriterier før videre fasegodkjenning.
+- **V2 / V2.1 / V3:** Eksisterende historiske modeller, benchmark-, paper- og
+  produktkomponenter beholdes. Uavhengig datakvalifisering, kronologiske
+  holdouts, kvalifisert closing/CLV og prospektiv kalibrering mangler fortsatt.
+  Ingen trening, kombinasjonsmodell, modellpromotering eller BET-autoritet
+  aktiveres av dette mandatet. Tre gamle uoppgjorte saker er fortsatt separate
+  System Audit-blokkeringer; dagens forskningsskåring skriver ikke i disse.
+
+**V1 kildekontroll 28. november:** Alle ni Jarlsberg-felt finnes i SQLite og
+har gjentatte `NO_PROVIDER_RACE`-avvisninger. Jarlsberg finnes ikke i den
+arkiverte ATG-dagskalenderen for 27. november; de enkelte førstartskallene har
+hashkvitteringer, men ikke bevarte kalenderbytes. Ingen dokumentert feil
+track-alias kan derfor reparere manglende providerhistorikk. De 23 løpene uten
+modellfrys fordeler seg på 13 kilde-/modellportavvisninger, ni Kalmar-løp uten
+verifisert Rikstoto-mapping og ett sent Jarlsberg-felt. Årsakene overlapper.
+
+En isolert, faktisk førstartstest av alle åtte Biri-felt 28. november avdekket
+en separat PDF-feil: den originale, selvstendige «Løp 6»-teksten limes sammen
+med tittelen i flatt tekstuttrekk. Bevaring av originale PDF-spanngrenser
+gjenoppretter program-/klokkekontrollen for Biri 5 og 6 (24 oppførte hester).
+Samme 36 originale felt gir to reparerte og 34 uendrede PDF-kontroller; dette
+er ikke to nye modellfelt. Manglende historikk og ATG-heste-ID blokkerer
+fortsatt. Ingen identitets-, fullfelt-, tids- eller bettingport er endret.
+Manuell CLOUD-RUN-003 `46131891186` på main er PASS: 20 løp/222 hester,
+to komplette provider-karrierefelt, null strenge modellopptak og null PIT.
+Dette er en isolert prospektiv kildetest, ikke en automatisk heldagsakseptanse.
+
+De samme 14 svenske forskningsfeltene/153 hestene fra dagsrapporten er
+etterregnet: Champion log loss/Brier 1,952537/0,814536; CORE-004
+1,838245/0,786900; samtidig normalisert WIN 1,675828/0,720194.
+Markedet skårer best i dette lille, selekterte utvalget. Ingen kalibrering
+eller statistisk edge er dokumentert. Alle tre gamle oppgjør har nå originale
+offisielle svar, men valgt hest har `place=0`; eksisterende oppgjørskontrakt
+avviser fortsatt den uavklarte resultatkoden. Ingen oppgjør er endret.
+
+**Neste V1-oppgave:** Skaff en autoritativ, gjentakbar identitets-/historikkilde
+for norske felt som mangler provider-ID/karrierehistorikk. Bevar eksplisitt
+blokkering og særskilt PIT-attestasjon. Daglig rapportering forblir aktiv;
+PIT=0 og de tre oppgjørene blokkerer fortsatt full V1-godkjenning.
+Ingen fase er DONE. Ingen V1.1-aktivering følger av PDF-rettelsen.
+
+## Historisk V1-notat – 27. november 2026, før master-utførelsen
+
+Rekkefølgen V1 → V1.1 → V2 → V2.1 → V3 er uendret. PR #230 isolerer privat
+kildearkiv og CI-sikkerhet; #228 og øvrige funksjonspatcher er frosset. HQ har
+godkjent et avgrenset teknisk CI-skille for de eksakt dokumenterte 16 tapte
+originalene. Historiske påstander forblir SOURCE_UNRECOVERABLE; regresjoner,
+hashavvik og nye kildegap blokkerer fortsatt. Se `CI_APPROVED_SOURCE_LOSS_20261127.json`.
+Jägersro 4/5/6 er et separat teknisk regresjonsgrunnlag, ikke PIT-godkjenning.
+V1 krever fortsatt faktisk løpsdekning med analyse eller presis avvisning; ingen
+heldagsakseptanse eller fase er erklært DONE. Ingen merge eller produksjonsaktivering.
+
 ## Gjeldende gjennomføringsnotat – 23. november 2026
 
 De fem eksisterende fasene og V1 → V1.1 → V2 → V2.1 → V3 beholdes. Ingen ny roadmap.
@@ -19,7 +130,7 @@ Betting HQ skal selvstendig følge hele det norske og svenske travprogrammet, an
 
 | Milepæl | Prioritet | Leveranse og akseptanse | Gjeldende status |
 | --- | --- | --- | --- |
-| **V1 · Automatisk NO/SE-analyse** | P0 | Avstem fysiske løp mot kildenes dagsprogram. Regnskapsfør hvert løp med et gyldig, originalverifisert fullfeltfrys før konservativ T−4 eller en dokumentert avvisning. Bevar WIN-originaler og tidspunkt. Koble offisielle resultater til riktig løp og frys, og publiser én dagsrapport med sporbare tall. | Mandagens private heldagstest er aktivert. To planlagte SQLite-kjøringer har bestått gjenoppretting med identisk SHA-256. Faktisk heldagsdrift avventer løpsdagen. |
+| **V1 · Automatisk NO/SE-analyse** | P0 | Avstem fysiske løp mot kildenes dagsprogram. Regnskapsfør hvert løp med et gyldig, originalverifisert fullfeltfrys før konservativ T−4 eller en dokumentert avvisning. Bevar WIN-originaler og tidspunkt. Koble offisielle resultater til riktig løp og frys, og publiser én dagsrapport med sporbare tall. | Daglig rapport aktivert kl. 23:50 Oslo; første scheduled rapport PASS 27. november. 37 løp, 14 forskningsfrys, 153 hesteprediksjoner og 14 skårbare modellpar. Alle løp synlige; 23 uten modellfrys, 0 PIT og tre gamle oppgjør hindrer full V1-godkjenning. |
 | **V1.1 · Forskningsvarsling** | P0 | Koble eksisterende førstartfrys og dagsrapport til varsling om nye WATCH-kandidater, vesentlige endringer og én dagsoppsummering. Verifiser originalrapporten, gjenopprett privat varslingsstate og lagre utsendingskrav før SMTP. Kandidatvarsler utløper ved T−4. Ekstern levering krever godkjent SMTP og mottaker. | Arbeidet fortsetter i privat [Draft PR #1](https://github.com/Maremoo2/betting-hq-private-research/pull/1). Lokal SMTP-test og duplikatkontroll bestod. Kobling til rapportutgiver og ekstern levering avventer godkjenning og konfigurasjon. |
 | **V2 · Historisk trening og modellvalidering** | P1, etter V1.1 | Bygg en kildeverifisert kohort med identitet, historikk kjent før cutoff og separat offisiell resultatfasit. Bruk kronologisk trening og validering, og behold urørt test og lukket 2025-lockbox etter gjeldende regler. Sammenlign Champion, CORE-004, kandidater og samtidig normalisert WIN på identiske løp med log loss, Brier og kalibrering. | Senere milepæl. Trenings- og evalueringsakseptanse dokumenteres separat fra driftsdekning. |
 | **V2.1 · V75/V4/V85-kuponganalyse** | P1, etter V2 | Knytt frosne løpsanalyser til offisielle, ordnede avdelinger og vis dokumenterte verdiindikasjoner per løp. Positiv kupong-EV krever en separat, validert modell for kombinasjonssannsynlighet og utbetaling. | Senere milepæl. Eksisterende arbeid med fysisk avdelingsmapping fra Draft PR #1 er teknisk grunnlag. |
