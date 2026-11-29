@@ -1,5 +1,6 @@
 import hashlib
 import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -10,6 +11,7 @@ from hbi.phase_a_ledger_writer import (
     digest,
     plan_test,
     positions_from_collector,
+    prepare_isolated_batch,
     write_live,
     write_test,
 )
@@ -133,10 +135,110 @@ def test_changed_content_conflict():
     assert a.read()==before and a.attempts==1
 
 
+def test_isolated_sheets_batch_respects_empty_cells_and_formulas():
+    plan = plan_test(*inputs())
+    ids = {sheet: i for i, sheet in enumerate(HEADERS)}
+    grids = {sheet: [headers, *([[""] * len(headers) for _ in range(4)])]
+             for sheet, headers in HEADERS.items()}
+    for sheet, columns in FORMULA.items():
+        for col in columns:
+            grids[sheet][1][col] = "=ARRAYFORMULA()"
+    requests, expected = prepare_isolated_batch(plan, ids, grids)
+    assert expected["RaceAssessments"][0]["assessment_status"] == "FULLY_ASSESSED"
+    assert plan["RaceAssessments"][0]["assessment_status"] == "TEST_ONLY"
+    assert len(requests) == sum(len(row) for rows in expected.values() for row in rows)
+    for request in requests:
+        start = request["updateCells"]["start"]
+        sheet = next(name for name, i in ids.items() if i == start["sheetId"])
+        assert start["columnIndex"] not in FORMULA.get(sheet, ())
+    grids["RunLog"][1][0] = "existing"
+    with pytest.raises(ValueError, match="TARGET_NOT_EMPTY"):
+        prepare_isolated_batch(plan, ids, grids)
+
+
 def test_no_production():
-    assert write_live(*inputs())["live_write_authority"] is False
+    packet, envelope, *_ = inputs()
+    assert write_live(object(), packet, envelope)["reason"] == "LOCAL_ADAPTER_REQUIRED"
+    assert write_live(MemoryLedger(), packet, envelope)["reason"] == "LIVE_RECHECK_READER_REQUIRED"
     assert write_test(object(),*inputs())["status"]=="VALIDATION_FAILED"
     assert plan_test(*inputs())["RaceAssessments"][0]["freeze_ref"].startswith("TEST_ONLY_")
+
+
+def test_live_cutoff_stops_before_recheck(monkeypatch):
+    from hbi import phase_a_contract
+
+    adapter = MemoryLedger()
+    packet, envelope, *_ = inputs()
+    packet["replay_only"] = False
+    now = datetime.now(UTC)
+    monkeypatch.setattr(phase_a_contract, "adapt_ready_packet",
+                        lambda *a, **kw: {"deadline": now + timedelta(minutes=10),
+                                          "start": now + timedelta(minutes=3)})
+
+    def unexpected_read(_):
+        pytest.fail("recheck called after cutoff")
+
+    assert write_live(adapter, packet, envelope, read_rechecks=unexpected_read)["reason"] == "LIVE_CUTOFF"
+    assert adapter.attempts == 0
+
+
+def test_expired_rechecks_prevent_batch():
+    adapter = MemoryLedger()
+    status = write_test(adapter, *inputs(), write_deadline=datetime.now(UTC))
+    assert status["reason"] == "LIVE_CUTOFF_OR_RECHECK_EXPIRED"
+    assert adapter.attempts == 0
+
+
+def test_live_reader_auth_failure_prevents_batch(monkeypatch):
+    from hbi import phase_a_contract, phase_a_ledger_writer
+
+    adapter = MemoryLedger()
+    packet, envelope, _, _, positions = inputs()
+    packet["replay_only"] = False
+    expected_sha = digest(packet)
+    now = datetime.now(UTC)
+    monkeypatch.setattr(phase_a_contract, "adapt_ready_packet",
+                        lambda *a, **kw: {"deadline": now + timedelta(minutes=10),
+                                          "start": now + timedelta(minutes=15)})
+    monkeypatch.setattr(phase_a_ledger_writer, "positions_from_collector",
+                        lambda *a: positions)
+
+    def rejected_read(packet_sha):
+        assert packet_sha == expected_sha
+        raise PermissionError("READ_AUTH_REJECTED")
+
+    status = write_live(adapter, packet, envelope, expected_sha=expected_sha,
+                        read_rechecks=rejected_read)
+    assert status["reason"] == "READ_AUTH_REJECTED"
+    assert adapter.attempts == 0
+
+
+def test_live_clock_validation_and_isolated_readback(monkeypatch):
+    from test_phase_a_contract import envelope_fixture, packet_fixture
+    from test_phase_a_finalizer import NOW, evidence
+
+    from hbi import phase_a_ledger_writer
+
+    class BeforeStartClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
+
+    packet = packet_fixture()
+    packet["replay_only"] = False
+    adapter = MemoryLedger()
+    monkeypatch.setattr(phase_a_ledger_writer, "datetime", BeforeStartClock)
+    monkeypatch.setattr(phase_a_ledger_writer, "positions_from_collector",
+                        lambda *a: {n: {"post": n, "distance_m": 2140} for n in (1, 2, 3)})
+
+    envelope = envelope_fixture(packet)
+    options = {"expected_sha": digest(packet), "read_rechecks": lambda _: evidence(packet)}
+    status = write_live(adapter, packet, envelope, **options)
+    assert status["status"] == "WRITE_CONFIRMED"
+    assert status["live_write_authority"] is False
+    assert all(adapter.read()[sheet] for sheet in HEADERS)
+    assert write_live(adapter, packet, envelope, **options)["status"] == "ALREADY_WRITTEN_VERIFIED"
+    assert adapter.attempts == 1
 
 
 def test_extra_field_member_conflicts():

@@ -1,4 +1,4 @@
-"""006B: test-only Phase A row planning and exact readback. No live adapter."""
+"""Phase A row planning, isolated before-start checks, and exact readback."""
 from __future__ import annotations
 
 import hashlib
@@ -196,6 +196,55 @@ def key(sheet, item):
     return item[HEADERS[sheet][0]]
 
 
+def prepare_isolated_batch(plan, sheet_ids, grids):
+    """Compile TEST rows for the first empty data rows without touching formulas."""
+    require(plan.keys() == sheet_ids.keys() == grids.keys() == HEADERS.keys(),
+            "SCHEMA_CHANGED")
+    requests = []
+    expected = {}
+    for sheet, headers in HEADERS.items():
+        grid = grids[sheet]
+        require(bool(grid) and grid[0] == headers, "SCHEMA_CHANGED")
+        formulas = FORMULA.get(sheet, ())
+        for row_index, values in enumerate(grid[1:], start=1):
+            for col, value in enumerate(values):
+                if row_index == 1 and col in formulas:
+                    require(isinstance(value, str) and value.startswith("="),
+                            "FORMULA_ANCHOR_MISSING")
+                else:
+                    require(value == "", "TARGET_NOT_EMPTY")
+        require(not formulas or len(grid) > 1 and len(grid[1]) > max(formulas),
+                "FORMULA_ANCHOR_MISSING")
+        require(len(grid) >= len(plan[sheet]) + 1, "TARGET_WINDOW_UNVERIFIED")
+        expected[sheet] = []
+        for row_index, item in enumerate(plan[sheet], start=1):
+            item = row(sheet, **item)
+            require(isinstance(item[headers[0]], str) and "_TEST_" in item[headers[0]],
+                    "NON_TEST_ROW")
+            if sheet == "RaceAssessments":
+                # The copied formula accepts these domain values. TEST IDs and
+                # the RunLog keep the write outside production accounting.
+                preview = json.loads(item["notes"])["classification_preview"]
+                require(preview in ("A_WATCH", "BELOW_THRESHOLD"), "SCORE_BINDING")
+                item["assessment_status"] = {
+                    "A_WATCH": "FULLY_ASSESSED", "BELOW_THRESHOLD": "BELOW_THRESHOLD",
+                }[preview]
+            expected[sheet].append(item)
+            for col, name in enumerate(headers):
+                if name not in item:
+                    continue
+                value = item[name]
+                require(type(value) in (str, int), "UNSUPPORTED_CELL_TYPE")
+                field = "stringValue" if isinstance(value, str) else "numberValue"
+                requests.append({"updateCells": {
+                    "start": {"sheetId": sheet_ids[sheet], "rowIndex": row_index,
+                              "columnIndex": col},
+                    "rows": [{"values": [{"userEnteredValue": {field: value}}]}],
+                    "fields": "userEnteredValue",
+                }})
+    return requests, expected
+
+
 class MemoryLedger:
     """Only in-memory adapter. Faults model provider behavior; no Sheets connection."""
     def __init__(self, fault=None):
@@ -232,8 +281,54 @@ def result(status, reason=""):
             "production_written": False, "live_write_authority": False, "bet_authority": False}
 
 
-def write_live(*args, **kwargs):
-    return result("VALIDATION_FAILED", "LIVE_FINALIZER_NOT_IMPLEMENTED")
+def prepare_live(packet, envelope, *, expected_sha, read_rechecks, race_bytes, starts_bytes):
+    """Prepare source-bound TEST rows and their last allowed submission time."""
+    from .phase_a_contract import adapt_ready_packet
+    from .phase_a_finalizer import evaluate_test_candidate
+
+    require(callable(read_rechecks), "LIVE_RECHECK_READER_REQUIRED")
+    try:
+        require(packet["replay_only"] is False, "REPLAY_PACKET")
+        adapted = adapt_ready_packet(packet, expected_packet_sha256=expected_sha)
+        deadline = min(adapted["deadline"], adapted["start"] - timedelta(minutes=4))
+        require(datetime.now(UTC) < deadline, "LIVE_CUTOFF")
+        positions = positions_from_collector(packet, race_bytes, starts_bytes)
+        try:
+            rechecks = read_rechecks(expected_sha)
+        except PermissionError as exc:
+            raise ValueError("READ_AUTH_REJECTED") from exc
+        except OSError as exc:
+            raise ValueError("LIVE_RECHECK_UNAVAILABLE") from exc
+        now = datetime.now(UTC)
+        require(now < deadline, "LIVE_CUTOFF")
+        validated = evaluate_test_candidate(
+            packet, envelope, expected_packet_sha256=expected_sha,
+            rechecks=rechecks, reference_time=now,
+        )
+        write_deadline = min(deadline, min(
+            rechecks.roster_checked_at, rechecks.archive_checked_at, rechecks.ledger_checked_at,
+        ) + timedelta(seconds=30))
+    except (TypeError, KeyError, AttributeError, OverflowError) as exc:
+        raise ValueError("INVALID_LIVE_INPUT") from exc
+    return validated, positions, write_deadline
+
+
+def write_live(adapter, packet, envelope, *, expected_sha=None, read_rechecks=None,
+               race_bytes=None, starts_bytes=None):
+    """Exercise real-clock finalization with an isolated Ledger and read-only rechecks."""
+    if type(adapter) is not MemoryLedger:
+        return result("VALIDATION_FAILED", "LOCAL_ADAPTER_REQUIRED")
+    try:
+        validated, positions, write_deadline = prepare_live(
+            packet, envelope, expected_sha=expected_sha, read_rechecks=read_rechecks,
+            race_bytes=race_bytes, starts_bytes=starts_bytes,
+        )
+    except ValueError as exc:
+        return result("VALIDATION_FAILED", str(exc) or type(exc).__name__)
+    return write_test(
+        adapter, packet, envelope, validated, expected_sha, positions,
+        write_deadline=write_deadline,
+    )
 
 
 def write_collector_replay(adapter, packet, envelope, *, expected_sha, rechecks,
@@ -249,7 +344,7 @@ def write_collector_replay(adapter, packet, envelope, *, expected_sha, rechecks,
     return validated, write_test(adapter, packet, envelope, validated, expected_sha, positions)
 
 
-def write_test(adapter, packet, envelope, validated, expected_sha, positions):
+def write_test(adapter, packet, envelope, validated, expected_sha, positions, *, write_deadline=None):
     # Exact class check prevents this test harness from accepting a real adapter.
     if type(adapter) is not MemoryLedger:
         return result("VALIDATION_FAILED", "LOCAL_ADAPTER_REQUIRED")
@@ -287,6 +382,8 @@ def write_test(adapter, packet, envelope, validated, expected_sha, positions):
     if before != "EMPTY":
         return result({"FULL": "ALREADY_WRITTEN_VERIFIED", "PARTIAL": "PARTIAL_WRITE",
                        "CONFLICT": "DUPLICATE_CONFLICT"}[before])
+    if write_deadline is not None and datetime.now(UTC) >= write_deadline:
+        return result("SOURCE_STALE", "LIVE_CUTOFF_OR_RECHECK_EXPIRED")
     try:
         adapter.write(plan)
     except TimeoutError:
