@@ -1,0 +1,158 @@
+import hashlib
+import json
+
+import pytest
+
+from hbi.phase_a_ledger_writer import (
+    FORMULA,
+    HEADERS,
+    MemoryLedger,
+    digest,
+    plan_test,
+    positions_from_collector,
+    write_live,
+    write_test,
+)
+
+
+def inputs():
+    run = "20261127T075158195620Z"
+    race = "2026-11-27|Test|1"
+    rid = "RIKSTOTO:TEST_NR_2026-11-27:1"
+    roster = {"status": "VERIFIED_AS_OF_SOURCE_CAPTURE", "first_blocker": None, "source_run_id": run,
+              "runners": [{"start_number": n, "horse_name": f"Horse {n}", "effective_driver": f"Driver {n}",
+                           "is_scratched": n == 2} for n in (1, 2, 3)]}
+    for k in ("starts_source", "driver_changes_source"):
+        roster[k] = {"status": "SHA_VERIFIED_SOURCE_RECEIPT", "sha256": "a"*64,
+                     "url": "https://example.test/"+k, "observed_utc": "2026-11-27T08:00:00.125Z"}
+    meta = {"ledger_race_id": race, "race_id": rid, "active_numbers": [1, 3], "scratch_numbers": [2],
+            "scheduled_start_iso": "2026-11-27T12:00:00+01:00", "latest_freeze_utc": "2026-11-27T08:30:00.125Z"}
+    p = {"collector_run_id": run, "reference_utc": "2026-11-27T08:01:00Z", "selected": {"metadata": meta,
+         "source_pack": {"race_id": rid, "source_run_id": run, "official_roster": roster}}}
+    scores = dict(zip(("data_25", "shape_20", "mispricing_30", "liquidity_15", "today_fit_10"), (20,15,20,8,7)))
+    e = {"packet_sha256": digest(p), "draft": {"runners": [{"selection_id": str(n)} for n in (1,3)],
+         "champion_provisional": scores, "race_shape": "synthetic"}, "mispricing_candidate": {
+         "selection_id": "3", "horse_name": "Horse 3", "hypothesis": "synthetic", "counterargument": "synthetic"}}
+    v = {"schema": "CORE_STABILITY_006A_TEST_CANDIDATE_V1", "status": "TEST_CANDIDATE_VALIDATED",
+         "execution_mode": "OFFLINE_REPLAY_ONLY", "packet_sha256": digest(p), "draft_sha256": digest(e),
+         "physical_race_id": race, "race_id": rid, "source_run_id": run, "active_count": 2, "scores": scores,
+         "total_preview": 70, "classification_preview": "A_WATCH", "evaluated_at_test_utc": "2026-11-27T08:15:00Z",
+         "latest_freeze_utc": meta["latest_freeze_utc"], **{k:False for k in ("sports_quality_verified", "live_rechecks_verified",
+         "phase_a_completed", "production_freeze", "persist_authorized", "bet_authority")}}
+    return p,e,v,digest(p),{n:{"post":n,"distance_m":2140} for n in (1,2,3)}
+
+
+@pytest.mark.parametrize("change", [None, "missing_post", "wrong_offset", "wrong_identity", "tampered"])
+def test_collector_positions_require_exact_full_field_evidence(change):
+    packet, *_ = inputs()
+    source = packet["selected"]["source_pack"]
+    meeting = "TEST_NR_2026-11-27"
+    source["program"] = {"race": {"meeting_id": meeting, "race_number": 1, "distance_m": 2140}}
+    starts = [
+        {"startNumber": n, "raceNumber": 1, "raceKey": f"{meeting}#1",
+         "horseName": f"Horse {n}", "horseRegistrationNumber": f"ID{n}",
+         "extraDistance": 20 if n > 1 else 0}
+        for n in (1, 2, 3)
+    ]
+    detail = [dict(r, postPosition=post) for r, post in zip(starts, (1, 1, 2), strict=True)]
+    if change == "missing_post":
+        detail[1]["postPosition"] = None
+    if change == "wrong_offset":
+        detail[1]["extraDistance"] = 0
+    if change == "wrong_identity":
+        detail[1]["horseRegistrationNumber"] = "different"
+    race_bytes = json.dumps({"success": True, "result": [
+        {"raceNumber": 1, "distance": 2140, "starts": detail},
+    ]}).encode()
+    starts_bytes = json.dumps({"success": True, "result": {"1": starts}}).encode()
+    source["official_roster"]["starts_source"]["sha256"] = hashlib.sha256(starts_bytes).hexdigest()
+    source["source_receipts"] = [{
+        "url": f"https://www.rikstoto.no/api/game/program/{meeting}/V/trot/1",
+        "status": "JSON_OK", "sha256": hashlib.sha256(race_bytes).hexdigest(),
+        "at_utc": "2026-11-27T08:00:30Z",
+    }]
+    if change == "tampered":
+        race_bytes += b" "
+    if change:
+        with pytest.raises(ValueError):
+            positions_from_collector(packet, race_bytes, starts_bytes)
+    else:
+        assert positions_from_collector(packet, race_bytes, starts_bytes) == {
+            1: {"post": 1, "distance_m": 2140},
+            2: {"post": 1, "distance_m": 2160},
+            3: {"post": 2, "distance_m": 2160},
+        }
+
+
+def test_complete_and_idempotent():
+    a=MemoryLedger(); i=inputs()
+    assert write_test(a,*i)["status"] == "WRITE_CONFIRMED"
+    before=a.read()
+    assert before["RaceAssessments"][0]["assessment_status"] == "TEST_ONLY"
+    assert len(before["RaceFieldSnapshots"]) == 3
+    assert {r["scratch_state"] for r in before["RaceFieldSnapshots"]} == {"ACTIVE","SCRATCHED"}
+    assert write_test(a,*i)["status"] == "ALREADY_WRITTEN_VERIFIED"
+    assert a.attempts == 1 and a.read() == before
+    for sheet, cols in FORMULA.items():
+        assert all(not set(r) & {HEADERS[sheet][n] for n in cols} for r in before[sheet])
+
+
+@pytest.mark.parametrize("fault,status", [("fail","WRITE_FAILED"),("partial","PARTIAL_WRITE"),
+    ("timeout","WRITE_CONFIRMED"),("corrupt","READBACK_MISMATCH"),("missing_audit","PARTIAL_WRITE"),
+    ("missing_runlog","PARTIAL_WRITE")])
+def test_faults(fault,status):
+    a=MemoryLedger(fault); i=inputs()
+    assert write_test(a,*i)["status"] == status
+    assert a.attempts == 1
+    if status in ("PARTIAL_WRITE","READBACK_MISMATCH"):
+        assert write_test(a,*i)["status"] in ("PARTIAL_WRITE","DUPLICATE_CONFLICT")
+        assert a.attempts == 1
+
+
+@pytest.mark.parametrize("mutation,status", [("field","VALIDATION_FAILED"),("hash","VALIDATION_FAILED"),
+    ("stale","SOURCE_STALE"),("freeze","SOURCE_STALE"),("authority","VALIDATION_FAILED"),
+    ("schema","VALIDATION_FAILED"),("position","VALIDATION_FAILED")])
+def test_invalid(mutation,status):
+    a=MemoryLedger(); p,e,v,s,pos=inputs()
+    if mutation=="field":
+        e["draft"]["runners"].pop(); v["draft_sha256"]=digest(e)
+    elif mutation=="hash": s="bad"
+    elif mutation=="stale": v["evaluated_at_test_utc"]="2026-11-27T08:30:00.125Z"
+    elif mutation=="freeze": v["evaluated_at_test_utc"]="2026-11-27T11:00:00Z"
+    elif mutation=="authority": v["persist_authorized"]=True
+    elif mutation=="schema": a.headers["RaceAssessments"].pop()
+    elif mutation=="position": pos.pop(1)
+    assert write_test(a,p,e,v,s,pos)["status"]==status
+    assert a.attempts==0
+
+
+def test_changed_content_conflict():
+    a=MemoryLedger(); p,e,v,s,pos=inputs(); write_test(a,p,e,v,s,pos)
+    before=a.read(); e["draft"]["race_shape"]="changed"; v["draft_sha256"]=digest(e)
+    assert write_test(a,p,e,v,s,pos)["status"]=="DUPLICATE_CONFLICT"
+    assert a.read()==before and a.attempts==1
+
+
+def test_no_production():
+    assert write_live(*inputs())["live_write_authority"] is False
+    assert write_test(object(),*inputs())["status"]=="VALIDATION_FAILED"
+    assert plan_test(*inputs())["RaceAssessments"][0]["freeze_ref"].startswith("TEST_ONLY_")
+
+
+def test_extra_field_member_conflicts():
+    a=MemoryLedger(); i=inputs(); write_test(a,*i)
+    extra=dict(a.rows["RaceFieldSnapshots"][0], horse_no=99)
+    a.rows["RaceFieldSnapshots"].append(extra)
+    assert write_test(a,*i)["status"]=="DUPLICATE_CONFLICT"
+    assert a.attempts==1
+
+
+@pytest.mark.parametrize("fault,attempts", [("read_fail",0),("read_after_fail",1)])
+def test_read_failure(fault,attempts):
+    a=MemoryLedger(fault); i=inputs()
+    assert write_test(a,*i)["status"]=="READBACK_MISMATCH"
+    assert a.attempts==attempts
+    if attempts:
+        a.fault=None
+        assert write_test(a,*i)["status"]=="ALREADY_WRITTEN_VERIFIED"
+        assert a.attempts==1
