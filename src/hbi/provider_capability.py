@@ -151,29 +151,16 @@ def resolve_field(
         track = payload.get("track")
         track = track if isinstance(track, dict) else {}
         provider_start = AtgClient._parse_time(payload.get("startTime"))
-        identity_checks = {
-            "race_id": payload.get("id") == provider_race_id,
-            "discipline": payload.get("sport") == discipline,
-            "country": track.get("countryCode") == country,
-            "status_upcoming": payload.get("status") == "upcoming",
-            "start_present": provider_start is not None,
-            "start_in_future": provider_start is not None and provider_start > observed_at,
-            "start_within_existing_tolerance": provider_start is not None
-            and abs((provider_start - expected_start).total_seconds()) <= 300,
-        }
-        if not all(identity_checks.values()):
+        if (
+            payload.get("id") != provider_race_id
+            or payload.get("sport") != discipline
+            or track.get("countryCode") != country
+            or payload.get("status") != "upcoming"
+            or provider_start is None
+            or provider_start <= observed_at
+            or abs((provider_start - expected_start).total_seconds()) > 300
+        ):
             reasons.append("PROVIDER_RACE_IDENTITY_OR_TIME")
-            evidence["provider_identity_diagnostic"] = {
-                "failed_checks": [k for k, passed in identity_checks.items() if not passed],
-                "expected_race_id": provider_race_id, "observed_race_id": payload.get("id"),
-                "expected_discipline": discipline, "observed_discipline": payload.get("sport"),
-                "expected_country": country, "observed_country": track.get("countryCode"),
-                "observed_status": payload.get("status"),
-                "expected_start_utc": expected_start.isoformat(),
-                "provider_start_utc": provider_start.isoformat() if provider_start else None,
-                "delta_seconds": (provider_start - expected_start).total_seconds()
-                if provider_start is not None else None,
-            }
         entries = payload.get("starts")
         if not isinstance(entries, list) or any(not isinstance(s, dict) for s in entries):
             reasons.append("PROVIDER_FIELD_SCHEMA")
