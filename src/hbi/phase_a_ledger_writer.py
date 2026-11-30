@@ -147,6 +147,10 @@ def plan_test(packet, envelope, result, expected_sha, positions):
     choice = envelope["mispricing_candidate"]
     require(int(choice["selection_id"]) in active and any(r["start_number"] == int(choice["selection_id"])
             and r["horse_name"] == choice["horse_name"] for r in runners), "CANDIDATE")
+    sports_first = envelope["sports_first"]
+    require(int(sports_first["selection_id"]) in active and any(
+        r["start_number"] == int(sports_first["selection_id"])
+        and r["horse_name"] == sports_first["horse_name"] for r in runners), "SPORTS_FIRST")
     scores = result["scores"]
     require(scores == draft["champion_provisional"] and set(scores) == set(SCORES)
             and sum(scores.values()) == result["total_preview"]
@@ -157,7 +161,9 @@ def plan_test(packet, envelope, result, expected_sha, positions):
     uri = receipts[0]["url"]
     notes = json.dumps({"mode": "TEST_ONLY", "classification_preview": result["classification_preview"],
                         "packet": expected_sha, "draft": result["draft_sha256"],
-                        "receipts": receipts, "draft_body": draft}, ensure_ascii=False, sort_keys=True)
+                        "receipts": receipts, "draft_body": draft,
+                        "sports_first": sports_first, "mispricing_candidate": choice},
+                       ensure_ascii=False, sort_keys=True)
     fields = []
     for runner in sorted(runners, key=lambda r: r["start_number"]):
         n = runner["start_number"]

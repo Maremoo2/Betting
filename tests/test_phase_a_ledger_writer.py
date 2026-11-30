@@ -33,7 +33,8 @@ def inputs():
          "source_pack": {"race_id": rid, "source_run_id": run, "official_roster": roster}}}
     scores = dict(zip(("data_25", "shape_20", "mispricing_30", "liquidity_15", "today_fit_10"), (20,15,20,8,7)))
     e = {"packet_sha256": digest(p), "draft": {"runners": [{"selection_id": str(n)} for n in (1,3)],
-         "champion_provisional": scores, "race_shape": "synthetic"}, "mispricing_candidate": {
+         "champion_provisional": scores, "race_shape": "synthetic"},
+         "sports_first": {"selection_id": "1", "horse_name": "Horse 1"}, "mispricing_candidate": {
          "selection_id": "3", "horse_name": "Horse 3", "hypothesis": "synthetic", "counterargument": "synthetic"}}
     v = {"schema": "CORE_STABILITY_006A_TEST_CANDIDATE_V1", "status": "TEST_CANDIDATE_VALIDATED",
          "execution_mode": "OFFLINE_REPLAY_ONLY", "packet_sha256": digest(p), "draft_sha256": digest(e),
@@ -90,7 +91,13 @@ def test_complete_and_idempotent():
     a=MemoryLedger(); i=inputs()
     assert write_test(a,*i)["status"] == "WRITE_CONFIRMED"
     before=a.read()
-    assert before["RaceAssessments"][0]["assessment_status"] == "TEST_ONLY"
+    assessment = before["RaceAssessments"][0]
+    assert assessment["assessment_status"] == "TEST_ONLY"
+    notes = json.loads(assessment["notes"])
+    assert notes["sports_first"] == i[1]["sports_first"]
+    assert notes["mispricing_candidate"] == i[1]["mispricing_candidate"]
+    assert assessment["candidate_horse_no"] == 3
+    assert assessment["candidate_horse_name"] == "Horse 3"
     assert len(before["RaceFieldSnapshots"]) == 3
     assert {r["scratch_state"] for r in before["RaceFieldSnapshots"]} == {"ACTIVE","SCRATCHED"}
     assert write_test(a,*i)["status"] == "ALREADY_WRITTEN_VERIFIED"
@@ -146,6 +153,15 @@ def test_isolated_sheets_batch_respects_empty_cells_and_formulas():
     requests, expected = prepare_isolated_batch(plan, ids, grids)
     assert expected["RaceAssessments"][0]["assessment_status"] == "FULLY_ASSESSED"
     assert plan["RaceAssessments"][0]["assessment_status"] == "TEST_ONLY"
+    notes = json.loads(expected["RaceAssessments"][0]["notes"])
+    assert notes["sports_first"] == {"selection_id": "1", "horse_name": "Horse 1"}
+    assert notes["mispricing_candidate"]["selection_id"] == "3"
+    assert notes["mispricing_candidate"]["horse_name"] == "Horse 3"
+    notes_col = HEADERS["RaceAssessments"].index("notes")
+    notes_cell = next(r["updateCells"]["rows"][0]["values"][0]["userEnteredValue"]["stringValue"]
+                      for r in requests if r["updateCells"]["start"] == {
+                          "sheetId": ids["RaceAssessments"], "rowIndex": 1, "columnIndex": notes_col})
+    assert json.loads(notes_cell) == notes
     assert len(requests) == sum(len(row) for rows in expected.values() for row in rows)
     for request in requests:
         start = request["updateCells"]["start"]
@@ -154,6 +170,21 @@ def test_isolated_sheets_batch_respects_empty_cells_and_formulas():
     grids["RunLog"][1][0] = "existing"
     with pytest.raises(ValueError, match="TARGET_NOT_EMPTY"):
         prepare_isolated_batch(plan, ids, grids)
+
+
+@pytest.mark.parametrize("choice", [
+    {"selection_id": "2", "horse_name": "Horse 2"},
+    {"selection_id": "1", "horse_name": "Horse 3"},
+])
+def test_invalid_sports_first_stops_before_write(choice):
+    packet, envelope, validated, expected_sha, positions = inputs()
+    envelope["sports_first"] = choice
+    validated["draft_sha256"] = digest(envelope)
+    adapter = MemoryLedger()
+    outcome = write_test(adapter, packet, envelope, validated, expected_sha, positions)
+    assert outcome["status"] == "VALIDATION_FAILED"
+    assert outcome["reason"] == "SPORTS_FIRST"
+    assert adapter.attempts == 0
 
 
 def test_no_production():
