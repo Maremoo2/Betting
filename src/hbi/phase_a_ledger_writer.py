@@ -400,3 +400,152 @@ def write_test(adapter, packet, envelope, validated, expected_sha, positions, *,
         return result("READBACK_MISMATCH", "WRITE_STATUS_UNKNOWN")
     return result({"FULL": "WRITE_CONFIRMED", "EMPTY": "WRITE_FAILED", "PARTIAL": "PARTIAL_WRITE",
                    "CONFLICT": "READBACK_MISMATCH"}[after])
+
+# Pin only the hash of the authorized private test workbook ID. No credential,
+# production workbook ID, scheduler or default invocation is introduced.
+ISOLATED_ID_SHA256 = "0849e10983b88ad0340e901a374ea9fd7dbcb4b43c74b3c32178724b5290e23d"
+ISOLATED_LAYOUT = {
+    "RaceAssessments": (4000115, 1501),
+    "RaceFieldSnapshots": (4000116, 1508),
+    "RunLog": (4000101, 1500),
+    "PreWatchSelectionAudit": (4000127, 1000),
+    "PreWatchWriteAudit": (4000128, 1000),
+}
+
+
+def _isolated_identity(spreadsheet):
+    identity = spreadsheet.id
+    require(isinstance(identity, str)
+            and hashlib.sha256(identity.encode()).hexdigest() == ISOLATED_ID_SHA256,
+            "ISOLATED_DESTINATION_REQUIRED")
+    return identity
+
+
+def _isolated_grids(spreadsheet, render):
+    """Read bounded existing workbook ranges; never create or resize a sheet."""
+    identity = _isolated_identity(spreadsheet)
+    metadata = spreadsheet.fetch_sheet_metadata(params={
+        "fields": "spreadsheetId,sheets(properties(sheetId,title,gridProperties))",
+    })
+    require(metadata["spreadsheetId"] == identity, "ISOLATED_DESTINATION_REQUIRED")
+    tabs = {s["properties"]["title"]: s["properties"] for s in metadata["sheets"]}
+    grids = {}
+    for sheet, headers in HEADERS.items():
+        sid, count = ISOLATED_LAYOUT[sheet]
+        props = tabs[sheet]
+        require(props["sheetId"] == sid and props["gridProperties"]["rowCount"] == count
+                and props["gridProperties"]["columnCount"] >= len(headers), "SCHEMA_CHANGED")
+        width = len(headers)
+        end = (chr(64 + width) if width <= 26 else "A" + chr(64 + width - 26))
+        values = spreadsheet.values_get(
+            f"'{sheet}'!A1:{end}{count}", params={"valueRenderOption": render},
+        ).get("values", [])
+        require(len(values) <= count and all(len(r) <= width for r in values),
+                "SCHEMA_CHANGED")
+        grid = [list(r) + [""] * (width - len(r)) for r in values]
+        grid.extend([[""] * width for _ in range(count - len(grid))])
+        require(grid[0] == headers, "SCHEMA_CHANGED")
+        grids[sheet] = grid
+    return grids
+
+
+def _isolated_batch_from_grids(plan, grids):
+    """Use the existing compiler on an empty template retaining original anchors."""
+    empty = {s: [list(g[0]), *([[""] * len(HEADERS[s])
+                                for _ in range(len(g) - 1)])] for s, g in grids.items()}
+    for s, columns in FORMULA.items():
+        for col in columns:
+            empty[s][1][col] = grids[s][1][col]
+    ids = {s: layout[0] for s, layout in ISOLATED_LAYOUT.items()}
+    return prepare_isolated_batch(plan, ids, empty)
+
+
+def _isolated_formula_values(sheet, item):
+    if sheet == "RaceAssessments":
+        total = sum(item[k] for k in HEADERS[sheet][9:14])
+        gate = "YES" if item["assessment_status"] == "FULLY_ASSESSED" else "NO"
+        return {14: total, 15: "YES", 16: gate, 17: "YES",
+                29: "YES", 30: "YES", 32: "YES"}
+    if sheet == "RaceFieldSnapshots":
+        member = "|".join(str(v) for v in key(sheet, item))
+        return {16: member, 17: "YES", 18: "YES", 20: "YES"}
+    return {}
+
+
+def _isolated_inspect(raw, expected):
+    """Accept only the exact entire five-tab non-formula payload or an empty target."""
+    empty = True
+    matches = True
+    for sheet, headers in HEADERS.items():
+        for index, cells in enumerate(raw[sheet][1:]):
+            item = expected[sheet][index] if index < len(expected[sheet]) else {}
+            for col, name in enumerate(headers):
+                if col in FORMULA.get(sheet, ()):
+                    continue
+                value = cells[col]
+                empty = empty and value == ""
+                matches = matches and value == item.get(name, "")
+    return "FULL" if matches else "EMPTY" if empty else "CONFLICT"
+
+
+def _isolated_readback(spreadsheet, expected, initial):
+    raw = _isolated_grids(spreadsheet, "FORMULA")
+    for sheet, columns in FORMULA.items():
+        for col in columns:
+            require(raw[sheet][1][col] == initial[sheet][1][col], "FORMULA_ANCHOR_CHANGED")
+    require(_isolated_inspect(raw, expected) == "FULL", "ROW_READBACK_MISMATCH")
+    effective = _isolated_grids(spreadsheet, "UNFORMATTED_VALUE")
+    require(_isolated_inspect(effective, expected) == "FULL", "ROW_READBACK_MISMATCH")
+    for sheet, columns in FORMULA.items():
+        for index, cells in enumerate(effective[sheet][1:]):
+            item = expected[sheet][index] if index < len(expected[sheet]) else None
+            values = _isolated_formula_values(sheet, item) if item else {}
+            require(all(cells[col] == values.get(col, "") for col in columns),
+                    "FORMULA_READBACK_MISMATCH")
+
+
+def write_isolated_sheets(spreadsheet, packet, envelope, *, expected_sha,
+                          read_rechecks, race_bytes, starts_bytes):
+    """Manual TEST-only authenticated transport using a pre-opened gspread workbook.
+
+    Caller must supply the real independent recheck reader. No credentials are
+    obtained here. No authority for production or PIT is granted by a test write.
+    An ambiguous ACK is reconciled once by reading; it is never retried.
+    """
+    try:
+        _isolated_identity(spreadsheet)
+        validated, positions, deadline = prepare_live(
+            packet, envelope, expected_sha=expected_sha, read_rechecks=read_rechecks,
+            race_bytes=race_bytes, starts_bytes=starts_bytes,
+        )
+        plan = plan_test(packet, envelope, validated, expected_sha, positions)
+        raw = _isolated_grids(spreadsheet, "FORMULA")
+        requests, expected = _isolated_batch_from_grids(plan, raw)
+        before = _isolated_inspect(raw, expected)
+        if before == "FULL":
+            _isolated_readback(spreadsheet, expected, raw)
+            return result("ALREADY_WRITTEN_VERIFIED")
+        require(before == "EMPTY", "TARGET_NOT_EMPTY")
+        # Reuse the compiler's stricter blank-window and formula checks on the
+        # actual grid, not merely on the reconstructed template.
+        requests, expected = prepare_isolated_batch(
+            plan, {s: v[0] for s, v in ISOLATED_LAYOUT.items()}, raw,
+        )
+        _isolated_identity(spreadsheet)
+        require(datetime.now(UTC) < deadline, "LIVE_CUTOFF_OR_RECHECK_EXPIRED")
+    except Exception as exc:
+        # Never include provider exception bodies, which may contain private data.
+        reason = str(exc) if type(exc) is ValueError and re.fullmatch(
+            r"[A-Z0-9_]+", str(exc)
+        ) else "ISOLATED_PREFLIGHT_FAILED"
+        return result("VALIDATION_FAILED", reason)
+    try:
+        spreadsheet.batch_update({"requests": requests})
+    except Exception:
+        pass  # ACK unknown: read once; do not resubmit.
+    try:
+        _isolated_readback(spreadsheet, expected, raw)
+    except Exception:
+        return result("READBACK_MISMATCH", "WRITE_STATUS_OR_FORMULA_UNVERIFIED")
+    return result("WRITE_CONFIRMED")
+

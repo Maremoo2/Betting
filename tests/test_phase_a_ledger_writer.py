@@ -289,3 +289,116 @@ def test_read_failure(fault,attempts):
         a.fault=None
         assert write_test(a,*i)["status"]=="ALREADY_WRITTEN_VERIFIED"
         assert a.attempts==1
+
+class FakeIsolatedSpreadsheet:
+    """No API calls: exercises the same transport methods with synthetic grids."""
+
+    id = "synthetic-test-workbook"
+
+    def __init__(self, monkeypatch, *, fault=None):
+        from hbi import phase_a_ledger_writer as writer
+
+        monkeypatch.setattr(writer, "ISOLATED_ID_SHA256",
+                            hashlib.sha256(self.id.encode()).hexdigest())
+        monkeypatch.setattr(writer, "ISOLATED_LAYOUT",
+                            {s: (i, 6) for i, s in enumerate(HEADERS)})
+        self.layout = writer.ISOLATED_LAYOUT
+        self.raw = {s: [list(h), *([[""] * len(h) for _ in range(5)])]
+                    for s, h in HEADERS.items()}
+        for s, cols in FORMULA.items():
+            for col in cols:
+                self.raw[s][1][col] = "=ARRAYFORMULA()"
+        self.calls = 0
+        self.fault = fault
+
+    def fetch_sheet_metadata(self, **_):
+        return {"spreadsheetId": self.id, "sheets": [
+            {"properties": {"title": s, "sheetId": sid,
+                            "gridProperties": {"rowCount": count,
+                                               "columnCount": len(HEADERS[s])}}}
+            for s, (sid, count) in self.layout.items()
+        ]}
+
+    def values_get(self, range_name, *, params):
+        from copy import deepcopy
+
+        sheet = range_name.split("!")[0].strip("'")
+        grid = deepcopy(self.raw[sheet])
+        if params["valueRenderOption"] == "UNFORMATTED_VALUE":
+            for i, cells in enumerate(grid[1:], 1):
+                if not cells[0]:
+                    for col in FORMULA.get(sheet, ()):
+                        cells[col] = ""
+                    continue
+                if sheet == "RaceAssessments":
+                    values = {14: sum(cells[9:14]), 15: "YES", 16: "YES",
+                              17: "YES", 29: "YES", 30: "YES", 32: "YES"}
+                elif sheet == "RaceFieldSnapshots":
+                    values = {16: "|".join(str(v) for v in cells[:3]),
+                              17: "YES", 18: "YES", 20: "YES"}
+                else:
+                    values = {}
+                for col, value in values.items():
+                    grid[i][col] = "NO" if self.fault == "formula" else value
+        return {"values": grid}
+
+    def batch_update(self, body):
+        self.calls += 1
+        for request in body["requests"]:
+            update = request["updateCells"]
+            start = update["start"]
+            sheet = next(s for s, v in self.layout.items() if v[0] == start["sheetId"])
+            col = start["columnIndex"]
+            assert col not in FORMULA.get(sheet, ())
+            value = update["rows"][0]["values"][0]["userEnteredValue"]
+            self.raw[sheet][start["rowIndex"]][col] = next(iter(value.values()))
+        if self.fault == "timeout":
+            raise TimeoutError
+
+
+def _isolated_args(monkeypatch, *, expired=False):
+    from hbi import phase_a_ledger_writer as writer
+
+    p, e, validated, sha, positions = inputs()
+    deadline = datetime.now(UTC) + timedelta(seconds=-1 if expired else 60)
+    monkeypatch.setattr(writer, "prepare_live",
+                        lambda *a, **kw: (validated, positions, deadline))
+    return p, e, {"expected_sha": sha, "read_rechecks": lambda _: None,
+                  "race_bytes": b"TEST_ONLY", "starts_bytes": b"TEST_ONLY"}
+
+
+@pytest.mark.parametrize("fault", [None, "timeout", "formula"])
+def test_isolated_authenticated_transport_mock(monkeypatch, fault):
+    from hbi.phase_a_ledger_writer import write_isolated_sheets
+
+    sheet = FakeIsolatedSpreadsheet(monkeypatch, fault=fault)
+    p, e, kwargs = _isolated_args(monkeypatch)
+    answer = write_isolated_sheets(sheet, p, e, **kwargs)
+    assert answer["status"] == ("READBACK_MISMATCH" if fault == "formula"
+                                else "WRITE_CONFIRMED")
+    assert answer["production_written"] is False
+    notes = json.loads(sheet.raw["RaceAssessments"][1][26])
+    assert notes["sports_first"] == e["sports_first"]
+    assert notes["mispricing_candidate"] == e["mispricing_candidate"]
+    second = write_isolated_sheets(sheet, p, e, **kwargs)
+    assert second["status"] == ("VALIDATION_FAILED" if fault == "formula"
+                                else "ALREADY_WRITTEN_VERIFIED")
+    assert sheet.calls == 1
+
+
+@pytest.mark.parametrize("fault", ["destination", "occupied", "expired", "anchor"])
+def test_isolated_authenticated_transport_refuses_unsafe_batch(monkeypatch, fault):
+    from hbi.phase_a_ledger_writer import write_isolated_sheets
+
+    sheet = FakeIsolatedSpreadsheet(monkeypatch)
+    p, e, kwargs = _isolated_args(monkeypatch, expired=fault == "expired")
+    if fault == "destination":
+        sheet.id = "not-authorized"
+    elif fault == "occupied":
+        sheet.raw["RunLog"][1][0] = "existing"
+    elif fault == "anchor":
+        sheet.raw["RaceAssessments"][1][14] = ""
+    answer = write_isolated_sheets(sheet, p, e, **kwargs)
+    assert answer["status"] == "VALIDATION_FAILED"
+    assert sheet.calls == 0
+
