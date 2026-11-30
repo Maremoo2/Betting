@@ -1,10 +1,13 @@
 """Isolated Norwegian aggregate source and estimator contract."""
+import hashlib
 import json
+import os
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
-from hbi.norwegian_aggregate_replay import _project, verify_program
+from hbi.norwegian_aggregate_replay import _project, replay, verify_program
 
 
 def fixture():
@@ -71,3 +74,28 @@ def test_temporary_registration_and_incomplete_projection_fail_closed():
     del aggregates[1]
     with pytest.raises(ValueError, match="AGGREGATE_FIELD_INCOMPLETE"):
         _project(packet, aggregates, stamp, "source")
+
+
+def test_authentic_nov21_collector_archive_through_frozen_estimators():
+    """Use the already approved CI source cache; no new source dependency."""
+    cache = os.environ.get("CI_ORIGINAL_CACHE")
+    if not cache:
+        pytest.skip("Approved original CI cache not available locally")
+    path = Path(cache) / "14695542768.zip"
+    assert path.is_file()
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == (
+        "ddb07503641d88aec4f90ef263f0fdf322c8a8ed852c8ee28d8fec19e49ceff4"
+    )
+    result = replay(path, "RIKSTOTO:OR_NR_2026-11-21:1")
+    assert result["status"] == "ISOLATED_REPLAY_NOT_ADMITTED"
+    assert result["source_quality"] == "SAME_PROVIDER_PDF_JSON_CONCORDANT"
+    assert result["active_runners"] == 11
+    assert "7" not in result["champion"]
+    assert set(result["champion"]) == set(result["core"])
+    assert sum(result["champion"].values()) == pytest.approx(1)
+    assert sum(result["core"].values()) == pytest.approx(1)
+    assert result["champion"]["6"] == pytest.approx(0.295542830225428)
+    assert result["core"]["6"] == pytest.approx(0.3987629444416055)
+    for flag in ("pit_certified", "model_input_approved", "prospective_prediction",
+                 "bet_authority", "independent_registry_attested"):
+        assert result[flag] is False
