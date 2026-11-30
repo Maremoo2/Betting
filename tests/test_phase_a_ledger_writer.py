@@ -377,6 +377,8 @@ def test_isolated_authenticated_transport_mock(monkeypatch, fault):
     assert answer["status"] == ("READBACK_MISMATCH" if fault == "formula"
                                 else "WRITE_CONFIRMED")
     assert answer["production_written"] is False
+    if fault == "timeout":
+        assert answer["reason"] == "ACK_UNKNOWN_READBACK_CONFIRMED"
     notes = json.loads(sheet.raw["RaceAssessments"][1][26])
     assert notes["sports_first"] == e["sports_first"]
     assert notes["mispricing_candidate"] == e["mispricing_candidate"]
@@ -402,3 +404,35 @@ def test_isolated_authenticated_transport_refuses_unsafe_batch(monkeypatch, faul
     assert answer["status"] == "VALIDATION_FAILED"
     assert sheet.calls == 0
 
+@pytest.mark.parametrize("stage", ["preflight", "write", "readback"])
+def test_isolated_transport_error_is_redacted_and_never_retried(monkeypatch, stage):
+    from hbi.phase_a_ledger_writer import write_isolated_sheets
+
+    sheet = FakeIsolatedSpreadsheet(monkeypatch)
+    p, e, kwargs = _isolated_args(monkeypatch)
+    original_read = sheet.values_get
+    original_write = sheet.batch_update
+
+    def failing_read(*args, **options):
+        if stage == "preflight" or (stage == "readback" and sheet.calls):
+            raise PermissionError("private-provider-error")
+        return original_read(*args, **options)
+
+    def failing_write(body):
+        if stage == "write":
+            sheet.calls += 1
+            raise TimeoutError("private-provider-error")
+        return original_write(body)
+
+    monkeypatch.setattr(sheet, "values_get", failing_read)
+    monkeypatch.setattr(sheet, "batch_update", failing_write)
+    answer = write_isolated_sheets(sheet, p, e, **kwargs)
+    if stage == "preflight":
+        assert answer["status"] == "VALIDATION_FAILED"
+        assert answer["reason"] == "ISOLATED_PREFLIGHT_TRANSPORT_FAILED"
+        assert sheet.calls == 0
+    else:
+        assert answer["status"] == "READBACK_MISMATCH"
+        assert answer["reason"] == "WRITE_STATUS_OR_FORMULA_UNVERIFIED"
+        assert sheet.calls == 1
+    assert "private-provider-error" not in json.dumps(answer)

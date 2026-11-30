@@ -504,6 +504,30 @@ def _isolated_readback(spreadsheet, expected, initial):
                     "FORMULA_READBACK_MISMATCH")
 
 
+def _isolated_transport_errors():
+    """Recognize optional Sheets/auth/HTTP errors without making them core dependencies."""
+    errors = (OSError,)
+    try:
+        from gspread.exceptions import GSpreadException
+    except ImportError:
+        GSpreadException = None
+    if GSpreadException is not None:
+        errors += (GSpreadException,)
+    try:
+        from google.auth.exceptions import GoogleAuthError
+    except ImportError:
+        GoogleAuthError = None
+    if GoogleAuthError is not None:
+        errors += (GoogleAuthError,)
+    try:
+        from requests.exceptions import RequestException
+    except ImportError:
+        RequestException = None
+    if RequestException is not None:
+        errors += (RequestException,)
+    return errors
+
+
 def write_isolated_sheets(spreadsheet, packet, envelope, *, expected_sha,
                           read_rechecks, race_bytes, starts_bytes):
     """Manual TEST-only authenticated transport using a pre-opened gspread workbook.
@@ -512,6 +536,8 @@ def write_isolated_sheets(spreadsheet, packet, envelope, *, expected_sha,
     obtained here. No authority for production or PIT is granted by a test write.
     An ambiguous ACK is reconciled once by reading; it is never retried.
     """
+    transport_errors = _isolated_transport_errors()
+    validation_errors = (ValueError, TypeError, KeyError, AttributeError, OverflowError)
     try:
         _isolated_identity(spreadsheet)
         validated, positions, deadline = prepare_live(
@@ -533,19 +559,22 @@ def write_isolated_sheets(spreadsheet, packet, envelope, *, expected_sha,
         )
         _isolated_identity(spreadsheet)
         require(datetime.now(UTC) < deadline, "LIVE_CUTOFF_OR_RECHECK_EXPIRED")
-    except Exception as exc:
+    except transport_errors:
+        return result("VALIDATION_FAILED", "ISOLATED_PREFLIGHT_TRANSPORT_FAILED")
+    except validation_errors as exc:
         # Never include provider exception bodies, which may contain private data.
         reason = str(exc) if type(exc) is ValueError and re.fullmatch(
             r"[A-Z0-9_]+", str(exc)
         ) else "ISOLATED_PREFLIGHT_FAILED"
         return result("VALIDATION_FAILED", reason)
+    ack_unknown = False
     try:
         spreadsheet.batch_update({"requests": requests})
-    except Exception:
-        pass  # ACK unknown: read once; do not resubmit.
+    except transport_errors:
+        ack_unknown = True  # Read once; never resubmit an ambiguous write.
     try:
         _isolated_readback(spreadsheet, expected, raw)
-    except Exception:
+    except (*transport_errors, *validation_errors):
         return result("READBACK_MISMATCH", "WRITE_STATUS_OR_FORMULA_UNVERIFIED")
-    return result("WRITE_CONFIRMED")
+    return result("WRITE_CONFIRMED", "ACK_UNKNOWN_READBACK_CONFIRMED" if ack_unknown else "")
 
