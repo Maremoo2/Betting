@@ -37,7 +37,7 @@ def _clock(value):
 def _header_pattern(row):
     return re.compile(
         rf"^[ \t]*{row['startNumber']}[ \t]+{re.escape(row['horseName'])}[ \t]*,",
-        re.I | re.M,
+        re.IGNORECASE | re.MULTILINE,
     )
 
 
@@ -47,7 +47,7 @@ def pdf_career_rows(raw, roster, local_clock):
         candidates = []
         for page in doc:
             text = page.get_text()
-            clocks = re.findall(r"\bSTART\s+KL\.?\s*(\d{1,2}:\d{2})\b", text, re.I)
+            clocks = re.findall(r"\bSTART\s+KL\.?\s*(\d{1,2}:\d{2})\b", text, re.IGNORECASE)
             if clocks != [local_clock]:
                 continue
             matches = [list(_header_pattern(r).finditer(text)) for r in roster]
