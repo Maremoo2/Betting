@@ -310,6 +310,71 @@ def official_atg_observation(race, directory):
     }
 
 
+def attach_norwegian_aggregate_replays(report, archive_path, *, source_as_of, archive_sha=None):
+    """Opt-in read-only research overlay. Never fill a missing canonical freeze."""
+    from .norwegian_aggregate_replay import replay
+
+    if archive_sha is not None and digest(Path(archive_path).read_bytes()) != archive_sha:
+        raise ValueError("AGGREGATE_REPORT_ARCHIVE_SHA_CONFLICT")
+    for race in report["races"]:
+        if race["country"] != "NO" or not race["race_id"].startswith("RIKSTOTO:"):
+            continue
+        try:
+            result = replay(archive_path, race["race_id"], source_as_of=source_as_of)
+            same_capture = result["source_hashes"]["starts"] == race.get("roster_sha256")
+            if not same_capture and archive_sha is None:
+                raise ValueError("AGGREGATE_REPORT_ROSTER_HASH_CONFLICT")
+            roster = [(str(r["number"]), r["name"], r["scratch"]) for r in race["runners"]]
+            original = [(r["selection_id"], r["horse_name"], r["scratched"])
+                        for r in result["roster"]]
+            if sorted(r[:2] for r in roster) != sorted(r[:2] for r in original):
+                raise ValueError("AGGREGATE_REPORT_FIELD_CONFLICT")
+            if same_capture and sorted(roster) != sorted(original):
+                raise ValueError("AGGREGATE_REPORT_SCRATCH_CONFLICT")
+            original_start = clock(result["scheduled_start_utc"])
+            report_start = clock(race["start"])
+            if original_start is None or (race["start"] is not None and report_start is None):
+                raise ValueError("AGGREGATE_REPORT_START_INVALID")
+            if report_start is not None and report_start != original_start and archive_sha is None:
+                raise ValueError("AGGREGATE_REPORT_START_CONFLICT")
+            conservative_cutoff = min(original_start, report_start or original_start) - timedelta(minutes=4)
+            if clock(result["replay_as_of_utc"]) >= conservative_cutoff:
+                raise ValueError("AGGREGATE_REPORT_AFTER_EARLIEST_T4")
+            result["report_scheduled_start_utc"] = race["start"]
+            result["report_conservative_cutoff_utc"] = conservative_cutoff.isoformat()
+            result["report_schedule_revision"] = report_start is not None and report_start != original_start
+            result["report_roster_relation"] = (
+                "SAME_CAPTURE" if same_capture else "DIFFERENT_CAPTURE_SAME_FIELD"
+                if sorted(roster) == sorted(original) else "DIFFERENT_CAPTURE_SCRATCH_CHANGE"
+            )
+            result["report_roster_sha256"] = race.get("roster_sha256")
+            result["separate_archive_sha256"] = archive_sha
+            race["aggregate_replay"] = result
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            race["aggregate_replay"] = {
+                "status": "BLOCKED", "reason": str(exc),
+                "bet_authority": False, "pit_certified": False,
+            }
+    coverage = {}
+    for country in ("NO", "SE"):
+        rows = [r for r in report["races"] if r["country"] == country]
+        replays = [r["aggregate_replay"] for r in rows if r.get("aggregate_replay")]
+        ready = [r for r in replays if r["status"] == "ISOLATED_REPLAY_NOT_ADMITTED"]
+        coverage[country] = {
+            "discovered": len(rows),
+            "original_roster_present": sum(bool(r.get("roster_sha256") and r["runners"])
+                                           for r in rows),
+            "canonical_frozen_model_fields": sum(bool(r["analysis"]) for r in rows),
+            "aggregate_replay_fields": len(ready),
+            "champion_replay_fields": sum(bool(r["champion"]) for r in ready),
+            "core004_replay_fields": sum(bool(r["core"]) for r in ready),
+            "source_quality": dict(Counter(r["source_quality"] for r in ready)),
+            "blocked": dict(Counter(r["reason"] for r in replays if r["status"] == "BLOCKED")),
+        }
+    report["aggregate_research_coverage"] = coverage
+    return report
+
+
 def build_report(args):
     with ZipFile(args.ledger) as archive:
         ledger = checked(archive.read("index.json"), args.ledger_sha)
@@ -542,7 +607,7 @@ def build_report(args):
                     if runner["selection_id"] == row["winner_selection_id"]
                 ),
             }
-    return {
+    report = {
         "atg_calendar_sha256": args.atg_calendar_sha if atg_calendar else None,
         "date": args.date.isoformat(), "as_of": index["as_of_utc"], "run": args.run,
         "ledger_sha256": args.ledger_sha, "report_at": args.report_at, "meeting": args.meeting, "prior_run": args.prior_run, "races": sorted(
@@ -550,6 +615,13 @@ def build_report(args):
         ),
         "historical": historical, "benchmark": benchmark, "archive_run": args.archive_run, "bet_authority": False, "pit_certified": False,
     }
+    if getattr(args, "norwegian_aggregate_replay", False):
+        attach_norwegian_aggregate_replays(
+            report, getattr(args, "norwegian_aggregate_archive", None) or args.collector,
+            source_as_of=args.report_at or index["as_of_utc"],
+            archive_sha=getattr(args, "norwegian_aggregate_archive_sha", None),
+        )
+    return report
 
 
 def number(value, scale=1, suffix=""):
@@ -606,6 +678,16 @@ def render(report):
             for r in analysis["runners"]
         ])
 
+    if report.get("aggregate_research_coverage") is not None:
+        section("Separat karriereaggregat-replay",
+                "Retrospektiv forskningsberegning. Ikke modellfrys, kanonisk modellinput, PIT eller BET.")
+        table(["Land", "Løp", "Originalfelt", "Eksisterende frys", "Champion replay", "CORE-004 replay"], [
+            [country, str(row["discovered"]), str(row["original_roster_present"]),
+             str(row["canonical_frozen_model_fields"]), str(row["champion_replay_fields"]),
+             str(row["core004_replay_fields"])]
+            for country, row in report["aggregate_research_coverage"].items()
+        ])
+
     for race in races:
         active = "ukjent" if race["active"] is None else str(race["active"])
         scratch = "ukjent" if race["scratched"] is None else str(race["scratched"])
@@ -657,6 +739,28 @@ def render(report):
                     [str(r["number"]), r["name"], "Strøket" if r["scratch"] else "Aktiv",
                      number(r["win"]), clock_label(r["win_at"])] for r in race["runners"]
                 ])
+        aggregate = race.get("aggregate_replay")
+        if aggregate:
+            if aggregate["status"] == "ISOLATED_REPLAY_NOT_ADMITTED":
+                note = ("Separat retrospektiv aggregat-replay · " + aggregate["source_quality"]
+                        + " · kilde " + clock_label(aggregate["replay_as_of_utc"])
+                        + " · " + aggregate["report_roster_relation"]
+                        + (" · tidsrevisjon, tidligste T−4 "
+                           + clock_label(aggregate["report_conservative_cutoff_utc"])
+                           if aggregate["report_schedule_revision"] else "")
+                        + " · ikke frys/PIT/BET.")
+                text.append(note)
+                html.append(f"<p>{escape(note)}</p>")
+                table(["Nr", "Hest", "Champion replay", "CORE-004 replay"], [
+                    [r["selection_id"], r["horse_name"],
+                     number(aggregate["champion"].get(r["selection_id"]), 100, "%"),
+                     number(aggregate["core"].get(r["selection_id"]), 100, "%")]
+                    for r in aggregate["roster"] if not r["scratched"]
+                ])
+            else:
+                note = "Aggregat-replay blokkert: " + aggregate["reason"]
+                text.append(note)
+                html.append(f"<p>{escape(note)}</p>")
         if official:
             winner = official["winner"]
             result = f"Resultatkilden oppgir faktisk start {clock_label(official['reported_actual_start_utc'])}."
@@ -746,6 +850,10 @@ def main():
     parser.add_argument("--official-result", nargs=2, action="append", default=[])
     parser.add_argument("--prior-cohort", nargs=2, action="append", default=[])
     parser.add_argument("--report-at")
+    parser.add_argument("--norwegian-aggregate-replay", action="store_true",
+                        help="Opt-in retrospective research overlay; no freeze or admission")
+    parser.add_argument("--norwegian-aggregate-archive", type=Path)
+    parser.add_argument("--norwegian-aggregate-archive-sha")
     parser.add_argument("--prior-run", type=int)
     parser.add_argument("--atg-calendar", type=Path)
     parser.add_argument("--atg-calendar-sha")
@@ -755,6 +863,9 @@ def main():
     parser.add_argument("--models", type=Path)
     parser.add_argument("--recipient", help="Optional To header for the local preview. Never sends mail.")
     args = parser.parse_args()
+    if (bool(args.norwegian_aggregate_archive) != bool(args.norwegian_aggregate_archive_sha)
+            or (args.norwegian_aggregate_archive and not args.norwegian_aggregate_replay)):
+        parser.error("Separate aggregate archive requires replay opt-in and archive SHA-256")
     if bool(args.atg_calendar) != bool(args.atg_calendar_sha) or (args.atg_calendar and not args.nordic):
         parser.error("--atg-calendar and --atg-calendar-sha require --nordic and each other")
     if args.report_at and clock(args.report_at) is None:

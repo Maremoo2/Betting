@@ -13,6 +13,7 @@ import re
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import fitz
 
@@ -63,6 +64,15 @@ def pdf_career_rows(raw, roster, local_clock):
         sections = sorted(zip(matches, roster, strict=True), key=lambda x: x[0].start())
         if len({m.start() for m, _ in sections}) != len(roster):
             raise ValueError("PDF_AGGREGATE_DUPLICATE_HEADER")
+        header = text[:sections[0][0].start()]
+        if re.search(r"\bmont[eé](?:l[oø]p)?\b", header, re.IGNORECASE):
+            raise ValueError("PDF_MONTE_NOT_HARNESS")
+        propositions = re.findall(r"(?m)^(\d{3,4})\s*m\s+(Auto|Volte)start\s*$", header)
+        if len(propositions) != 1 or not re.search(r"(?m)^(?:Varmblods|Kaldblods)\.", header):
+            raise ValueError("PDF_TROT_PROPOSITION_UNVERIFIED")
+        distance, method = propositions[0]
+        context = {"distance_m": int(distance), "start_method": "Auto" if method == "Auto" else "Volt",
+                   "discipline_evidence": "PDF_TROT_PROPOSITION_NO_MONTE_MARKER"}
         words = page.get_text("words")
         output = {}
         for i, (match, row) in enumerate(sections):
@@ -91,11 +101,13 @@ def pdf_career_rows(raw, roster, local_clock):
             if len(amounts) != 1:
                 raise ValueError("PDF_AGGREGATE_EARNINGS_UNVERIFIED")
             earnings = int(amounts[0].replace(",", ""))
+            if counts[0] == 0 and earnings != 0:
+                raise ValueError("PDF_ZERO_STARTS_WITH_EARNINGS")
             output[row["startNumber"]] = {
                 **dict(zip(FIELDS, counts, strict=True)), "earnings": earnings,
                 "section": section,
             }
-        return output
+        return output, context
 
 
 def verify_program(raw, packet, aggregates):
@@ -108,6 +120,11 @@ def verify_program(raw, packet, aggregates):
     if (race.get("raceKey") != f"{packet['key']}#{packet['number']}"
             or race.get("raceNumber") != packet["number"] or race.get("raceForm") != "Harness"):
         raise ValueError("PROGRAM_AGGREGATE_RACE_CONFLICT")
+    context = packet["pdf_context"]
+    if (race.get("distance") != context["distance_m"]
+            or race.get("startMethod") != context["start_method"]
+            or race.get("isMonte") is not False):
+        raise ValueError("PROGRAM_AGGREGATE_PROPOSITION_CONFLICT")
     rows = race["starts"]
     by_number = {r["startNumber"]: r for r in rows}
     if len(by_number) != len(rows) or set(by_number) != set(aggregates):
@@ -118,6 +135,10 @@ def verify_program(raw, packet, aggregates):
         if (api.get("horseRegistrationNumber") != r["horseRegistrationNumber"]
                 or api.get("horseName", "").casefold() != r["horseName"].casefold()):
             raise ValueError("PROGRAM_AGGREGATE_IDENTITY_CONFLICT")
+        if "isScratched" in api and (
+            type(api["isScratched"]) is not bool or api["isScratched"] != r["isScratched"]
+        ):
+            raise ValueError("PROGRAM_AGGREGATE_SCRATCH_CONFLICT")
         total = api["horseAnnualStatistics"]["total"]
         counts = verified_counts(total, pdf["section"], "Tot:")
         if counts != {k: pdf[k] for k in FIELDS} or total.get("year") != 0:
@@ -132,6 +153,10 @@ def verify_program(raw, packet, aggregates):
 def _project(packet, aggregates, observed, uri):
     """Disposable SQL projection for the existing read-only CORE-004 function."""
     roster = packet["roster"]
+    if (len({r["startNumber"] for r in roster}) != len(roster)
+            or len({r["horseRegistrationNumber"] for r in roster}) != len(roster)
+            or any(type(r["isScratched"]) is not bool for r in roster)):
+        raise ValueError("AGGREGATE_ROSTER_CONFLICT")
     if any(not native(r["horseRegistrationNumber"]) for r in roster):
         raise ValueError("NATIVE_REGISTRATION_UNRESOLVED")
     if set(aggregates) != {r["startNumber"] for r in roster}:
@@ -197,9 +222,10 @@ def _project(packet, aggregates, observed, uri):
     }
 
 
-def replay(root, race_id):
+def replay(root, race_id, *, source_as_of=None):
     """Replay one historical source snapshot, not a newly frozen pre-race run."""
-    now = datetime.now(UTC)
+    generated = datetime.now(UTC)
+    now = min(generated, _clock(source_as_of)) if source_as_of is not None else generated
     packet = collector_packet(root, race_id, now=now)
     if packet["country"] != "NO":
         raise ValueError("NORWEGIAN_AGGREGATE_ONLY")
@@ -212,9 +238,9 @@ def replay(root, race_id):
         sr, _ = archive.request(key, "starts", race_id, now)
         if not all(r.get("raw_readback_verified") is True for r in (pr, sr)):
             raise ValueError("ORIGINAL_READBACK_UNVERIFIED")
-        from zoneinfo import ZoneInfo
         local_clock = start.astimezone(ZoneInfo("Europe/Oslo")).strftime("%H:%M")
-        aggregates = pdf_career_rows(pdf, packet["roster"], local_clock)
+        aggregates, context = pdf_career_rows(pdf, packet["roster"], local_clock)
+        packet["pdf_context"] = context
         # All clocks in the original calendar set were checked by collector_packet.
         calendar_hashes = set(packet["source_hashes"]["calendar"])
         clocks = [_clock(r["at_utc"]) for r in archive.manifest["requests"]
@@ -244,8 +270,17 @@ def replay(root, race_id):
             raise ValueError("AGGREGATE_SOURCE_CLOCK_OR_ROSTER_STALE")
         return {
             "schema": "NORWEGIAN_CAREER_AGGREGATE_REPLAY_V1",
-            "race_id": race_id, "generated_at_utc": now.isoformat(),
+            "race_id": race_id, "generated_at_utc": generated.isoformat(),
             "replay_as_of_utc": observed.isoformat(), "source_quality": source_quality,
+            "scheduled_start_utc": start.isoformat(), "cutoff_utc": cutoff.isoformat(),
+            "source_as_of_utc": now.isoformat(), "race_context": context,
+            "feature_scope": "CAREER_AGGREGATES_ONLY_NOT_COMPLETE_INDIVIDUAL_HISTORY",
+            "roster": [
+                {"selection_id": str(r["startNumber"]), "horse_name": r["horseName"],
+                 "registration_observed": r["horseRegistrationNumber"], "scratched": r["isScratched"],
+                 "career": {k: aggregates[r["startNumber"]][k] for k in (*FIELDS, "earnings")}}
+                for r in packet["roster"]
+            ],
             "source_hashes": {**packet["source_hashes"], "detail": detail_sha},
             "status": "ISOLATED_REPLAY_NOT_ADMITTED",
             "pit_certified": False, "model_input_approved": False,
