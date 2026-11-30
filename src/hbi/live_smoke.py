@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .fundamental import run_and_persist_fundamental
 from .provider_capability import capability
+from .providers.atg import AtgClient
 from .rikstoto_collector import RikstotoCollector
 from .storage import SQLiteStore
 
@@ -38,6 +39,103 @@ def _store(path: str | Path) -> SQLiteStore:
     return store
 
 
+class _SmokeAtgClient(AtgClient):
+    """Inspect the same responses consumed by the gate; no additional requests."""
+
+    def reset(self):
+        self.calendar = self.game = None
+
+    def calendar_day(self, race_date, **kwargs):
+        self.calendar = super().calendar_day(race_date, **kwargs)
+        return self.calendar
+
+    def race_game(self, race_id, **kwargs):
+        self.game = super().race_game(race_id, **kwargs)
+        return self.game
+
+
+def _receipt(fetch):
+    if fetch is None:
+        return None
+    return {"http_status": fetch.status_code, "success": fetch.success,
+            "source_uri": fetch.url, "body_sha256": fetch.response_body_sha256,
+            "response_completed_at_utc": (fetch.response_completed_at.isoformat()
+                                          if fetch.response_completed_at else None)}
+
+
+def _scalar(value):
+    return value if type(value) in (str, int, bool) else None
+
+
+def _diagnose_atg(client, race, evidence):
+    """Market-free source projection. Diagnostics cannot grant eligibility."""
+    out = {"scope": "DIAGNOSTIC_ONLY_NOT_IDENTITY_ATTESTATION",
+           "calendar_receipt": _receipt(client.calendar), "game_receipt": _receipt(client.game),
+           "expected": {"country": race.country_code, "track": race.raceday_name,
+                        "race_number": race.race_number, "discipline": evidence.get("discipline"),
+                        "start_utc": race.start_time.isoformat()},
+           "calendar_country_tracks": [], "calendar_track_candidates": [],
+           "game_race": None, "unmatched_runner_candidates": []}
+    target = AtgClient.track_key(race.country_code, race.raceday_name)
+    if client.calendar is not None and isinstance(client.calendar.payload, dict):
+        tracks = client.calendar.payload.get("tracks")
+        for track in tracks if isinstance(tracks, list) else []:
+            if not isinstance(track, dict) or track.get("countryCode") != race.country_code:
+                continue
+            name = str(track.get("name") or "")
+            out["calendar_country_tracks"].append({"name": name, "sport": _scalar(track.get("sport"))})
+            if AtgClient.track_key(race.country_code, name) != target:
+                continue
+            races = track.get("races")
+            for candidate in races if isinstance(races, list) else []:
+                if not isinstance(candidate, dict):
+                    continue
+                if str(candidate.get("number")) != str(race.race_number):
+                    continue
+                start = AtgClient._parse_time(candidate.get("startTime"))
+                out["calendar_track_candidates"].append({
+                    "track": name, "track_sport": _scalar(track.get("sport")),
+                    "race_id": _scalar(candidate.get("id")),
+                    "status": _scalar(candidate.get("status")),
+                    "start_utc": start.isoformat() if start else None,
+                    "start_delta_seconds": ((start - race.start_time).total_seconds()
+                                            if start else None),
+                })
+    game = AtgClient.race_payload(client.game) if client.game is not None else None
+    if game is None:
+        return out
+    track = game.get("track")
+    track = track if isinstance(track, dict) else {}
+    start = AtgClient._parse_time(game.get("startTime"))
+    out["game_race"] = {"race_id": _scalar(game.get("id")), "sport": _scalar(game.get("sport")),
+                        "country": _scalar(track.get("countryCode")),
+                        "status": _scalar(game.get("status")),
+                        "start_utc": start.isoformat() if start else None,
+                        "start_delta_seconds": ((start - race.start_time).total_seconds()
+                                                if start else None)}
+    entries = game.get("starts")
+    entries = [s for s in entries if isinstance(s, dict)] if isinstance(entries, list) else []
+    for runner in evidence.get("runners", []):
+        if runner.get("reason") != "IDENTITY_NOT_UNIQUE_OR_MISMATCH":
+            continue
+        name_key = AtgClient._normalize_name(runner["horse_name"])
+        matches = []
+        for entry in entries:
+            horse = entry.get("horse")
+            horse = horse if isinstance(horse, dict) else {}
+            name = horse.get("name")
+            same_number = str(entry.get("number")) == runner["selection_id"]
+            same_name = isinstance(name, str) and AtgClient._normalize_name(name) == name_key
+            if same_number or same_name:
+                matches.append({"number": _scalar(entry.get("number")), "horse_name": _scalar(name),
+                                "scratched": _scalar(entry.get("scratched")),
+                                "same_number": same_number, "same_normalized_name": same_name})
+        out["unmatched_runner_candidates"].append({"selection_id": runner["selection_id"],
+                                                  "horse_name": runner["horse_name"],
+                                                  "candidates": matches})
+    return out
+
+
 def run_live_smoke() -> SmokeReport:
     now = datetime.now(UTC)
     report = SmokeReport(observed_at_utc=now.isoformat())
@@ -52,7 +150,8 @@ def run_live_smoke() -> SmokeReport:
         report.acceptance_scope = "DK_FR_TROT_DIAGNOSTIC_V1"
     with tempfile.TemporaryDirectory() as tmp:
         store = _store(Path(tmp) / "smoke.sqlite")
-        collector = RikstotoCollector(store)
+        client = _SmokeAtgClient()
+        collector = RikstotoCollector(store, atg_client=client)
         races = collector.discover(now)
         report.races_discovered = len(races)
         meetings = {}
@@ -71,6 +170,7 @@ def run_live_smoke() -> SmokeReport:
             pair = capability("atg", race.country_code, collector._discipline(race.sport_type))
             if race.country_code in report.verified_countries:
                 continue
+            client.reset()
             collector.capability_probe = pair["status"] != "VERIFIED"
             collector.collect_fundamentals(
                 raceday_key=race.raceday_key,
@@ -94,6 +194,7 @@ def run_live_smoke() -> SmokeReport:
                     report.verified_countries.append(race.country_code)
             elif run.shadow_eligible:
                 report.errors.append(f"FAILED_FIELD_ESCAPED_GATE:{race.race_id}")
+            evidence["source_diagnostic"] = _diagnose_atg(client, race, evidence)
             report.probes.append(evidence)
         for country in sorted(required - set(report.verified_countries)):
             report.errors.append(f"NO_FULL_FIELD_LIVE_PASS:{country}")
