@@ -1,5 +1,6 @@
 import hashlib
 import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -10,6 +11,7 @@ from hbi.phase_a_ledger_writer import (
     digest,
     plan_test,
     positions_from_collector,
+    prepare_isolated_batch,
     write_live,
     write_test,
 )
@@ -31,7 +33,8 @@ def inputs():
          "source_pack": {"race_id": rid, "source_run_id": run, "official_roster": roster}}}
     scores = dict(zip(("data_25", "shape_20", "mispricing_30", "liquidity_15", "today_fit_10"), (20,15,20,8,7)))
     e = {"packet_sha256": digest(p), "draft": {"runners": [{"selection_id": str(n)} for n in (1,3)],
-         "champion_provisional": scores, "race_shape": "synthetic"}, "mispricing_candidate": {
+         "champion_provisional": scores, "race_shape": "synthetic"},
+         "sports_first": {"selection_id": "1", "horse_name": "Horse 1"}, "mispricing_candidate": {
          "selection_id": "3", "horse_name": "Horse 3", "hypothesis": "synthetic", "counterargument": "synthetic"}}
     v = {"schema": "CORE_STABILITY_006A_TEST_CANDIDATE_V1", "status": "TEST_CANDIDATE_VALIDATED",
          "execution_mode": "OFFLINE_REPLAY_ONLY", "packet_sha256": digest(p), "draft_sha256": digest(e),
@@ -88,7 +91,13 @@ def test_complete_and_idempotent():
     a=MemoryLedger(); i=inputs()
     assert write_test(a,*i)["status"] == "WRITE_CONFIRMED"
     before=a.read()
-    assert before["RaceAssessments"][0]["assessment_status"] == "TEST_ONLY"
+    assessment = before["RaceAssessments"][0]
+    assert assessment["assessment_status"] == "TEST_ONLY"
+    notes = json.loads(assessment["notes"])
+    assert notes["sports_first"] == i[1]["sports_first"]
+    assert notes["mispricing_candidate"] == i[1]["mispricing_candidate"]
+    assert assessment["candidate_horse_no"] == 3
+    assert assessment["candidate_horse_name"] == "Horse 3"
     assert len(before["RaceFieldSnapshots"]) == 3
     assert {r["scratch_state"] for r in before["RaceFieldSnapshots"]} == {"ACTIVE","SCRATCHED"}
     assert write_test(a,*i)["status"] == "ALREADY_WRITTEN_VERIFIED"
@@ -133,10 +142,134 @@ def test_changed_content_conflict():
     assert a.read()==before and a.attempts==1
 
 
+def test_isolated_sheets_batch_respects_empty_cells_and_formulas():
+    plan = plan_test(*inputs())
+    ids = {sheet: i for i, sheet in enumerate(HEADERS)}
+    grids = {sheet: [headers, *([[""] * len(headers) for _ in range(4)])]
+             for sheet, headers in HEADERS.items()}
+    for sheet, columns in FORMULA.items():
+        for col in columns:
+            grids[sheet][1][col] = "=ARRAYFORMULA()"
+    requests, expected = prepare_isolated_batch(plan, ids, grids)
+    assert expected["RaceAssessments"][0]["assessment_status"] == "FULLY_ASSESSED"
+    assert plan["RaceAssessments"][0]["assessment_status"] == "TEST_ONLY"
+    notes = json.loads(expected["RaceAssessments"][0]["notes"])
+    assert notes["sports_first"] == {"selection_id": "1", "horse_name": "Horse 1"}
+    assert notes["mispricing_candidate"]["selection_id"] == "3"
+    assert notes["mispricing_candidate"]["horse_name"] == "Horse 3"
+    notes_col = HEADERS["RaceAssessments"].index("notes")
+    notes_cell = next(r["updateCells"]["rows"][0]["values"][0]["userEnteredValue"]["stringValue"]
+                      for r in requests if r["updateCells"]["start"] == {
+                          "sheetId": ids["RaceAssessments"], "rowIndex": 1, "columnIndex": notes_col})
+    assert json.loads(notes_cell) == notes
+    assert len(requests) == sum(len(row) for rows in expected.values() for row in rows)
+    for request in requests:
+        start = request["updateCells"]["start"]
+        sheet = next(name for name, i in ids.items() if i == start["sheetId"])
+        assert start["columnIndex"] not in FORMULA.get(sheet, ())
+    grids["RunLog"][1][0] = "existing"
+    with pytest.raises(ValueError, match="TARGET_NOT_EMPTY"):
+        prepare_isolated_batch(plan, ids, grids)
+
+
+@pytest.mark.parametrize("choice", [
+    {"selection_id": "2", "horse_name": "Horse 2"},
+    {"selection_id": "1", "horse_name": "Horse 3"},
+])
+def test_invalid_sports_first_stops_before_write(choice):
+    packet, envelope, validated, expected_sha, positions = inputs()
+    envelope["sports_first"] = choice
+    validated["draft_sha256"] = digest(envelope)
+    adapter = MemoryLedger()
+    outcome = write_test(adapter, packet, envelope, validated, expected_sha, positions)
+    assert outcome["status"] == "VALIDATION_FAILED"
+    assert outcome["reason"] == "SPORTS_FIRST"
+    assert adapter.attempts == 0
+
+
 def test_no_production():
-    assert write_live(*inputs())["live_write_authority"] is False
+    packet, envelope, *_ = inputs()
+    assert write_live(object(), packet, envelope)["reason"] == "LOCAL_ADAPTER_REQUIRED"
+    assert write_live(MemoryLedger(), packet, envelope)["reason"] == "LIVE_RECHECK_READER_REQUIRED"
     assert write_test(object(),*inputs())["status"]=="VALIDATION_FAILED"
     assert plan_test(*inputs())["RaceAssessments"][0]["freeze_ref"].startswith("TEST_ONLY_")
+
+
+def test_live_cutoff_stops_before_recheck(monkeypatch):
+    from hbi import phase_a_contract
+
+    adapter = MemoryLedger()
+    packet, envelope, *_ = inputs()
+    packet["replay_only"] = False
+    now = datetime.now(UTC)
+    monkeypatch.setattr(phase_a_contract, "adapt_ready_packet",
+                        lambda *a, **kw: {"deadline": now + timedelta(minutes=10),
+                                          "start": now + timedelta(minutes=3)})
+
+    def unexpected_read(_):
+        pytest.fail("recheck called after cutoff")
+
+    assert write_live(adapter, packet, envelope, read_rechecks=unexpected_read)["reason"] == "LIVE_CUTOFF"
+    assert adapter.attempts == 0
+
+
+def test_expired_rechecks_prevent_batch():
+    adapter = MemoryLedger()
+    status = write_test(adapter, *inputs(), write_deadline=datetime.now(UTC))
+    assert status["reason"] == "LIVE_CUTOFF_OR_RECHECK_EXPIRED"
+    assert adapter.attempts == 0
+
+
+def test_live_reader_auth_failure_prevents_batch(monkeypatch):
+    from hbi import phase_a_contract, phase_a_ledger_writer
+
+    adapter = MemoryLedger()
+    packet, envelope, _, _, positions = inputs()
+    packet["replay_only"] = False
+    expected_sha = digest(packet)
+    now = datetime.now(UTC)
+    monkeypatch.setattr(phase_a_contract, "adapt_ready_packet",
+                        lambda *a, **kw: {"deadline": now + timedelta(minutes=10),
+                                          "start": now + timedelta(minutes=15)})
+    monkeypatch.setattr(phase_a_ledger_writer, "positions_from_collector",
+                        lambda *a: positions)
+
+    def rejected_read(packet_sha):
+        assert packet_sha == expected_sha
+        raise PermissionError("READ_AUTH_REJECTED")
+
+    status = write_live(adapter, packet, envelope, expected_sha=expected_sha,
+                        read_rechecks=rejected_read)
+    assert status["reason"] == "READ_AUTH_REJECTED"
+    assert adapter.attempts == 0
+
+
+def test_live_clock_validation_and_isolated_readback(monkeypatch):
+    from test_phase_a_contract import envelope_fixture, packet_fixture
+    from test_phase_a_finalizer import NOW, evidence
+
+    from hbi import phase_a_ledger_writer
+
+    class BeforeStartClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
+
+    packet = packet_fixture()
+    packet["replay_only"] = False
+    adapter = MemoryLedger()
+    monkeypatch.setattr(phase_a_ledger_writer, "datetime", BeforeStartClock)
+    monkeypatch.setattr(phase_a_ledger_writer, "positions_from_collector",
+                        lambda *a: {n: {"post": n, "distance_m": 2140} for n in (1, 2, 3)})
+
+    envelope = envelope_fixture(packet)
+    options = {"expected_sha": digest(packet), "read_rechecks": lambda _: evidence(packet)}
+    status = write_live(adapter, packet, envelope, **options)
+    assert status["status"] == "WRITE_CONFIRMED"
+    assert status["live_write_authority"] is False
+    assert all(adapter.read()[sheet] for sheet in HEADERS)
+    assert write_live(adapter, packet, envelope, **options)["status"] == "ALREADY_WRITTEN_VERIFIED"
+    assert adapter.attempts == 1
 
 
 def test_extra_field_member_conflicts():
@@ -156,3 +289,150 @@ def test_read_failure(fault,attempts):
         a.fault=None
         assert write_test(a,*i)["status"]=="ALREADY_WRITTEN_VERIFIED"
         assert a.attempts==1
+
+class FakeIsolatedSpreadsheet:
+    """No API calls: exercises the same transport methods with synthetic grids."""
+
+    id = "synthetic-test-workbook"
+
+    def __init__(self, monkeypatch, *, fault=None):
+        from hbi import phase_a_ledger_writer as writer
+
+        monkeypatch.setattr(writer, "ISOLATED_ID_SHA256",
+                            hashlib.sha256(self.id.encode()).hexdigest())
+        monkeypatch.setattr(writer, "ISOLATED_LAYOUT",
+                            {s: (i, 6) for i, s in enumerate(HEADERS)})
+        self.layout = writer.ISOLATED_LAYOUT
+        self.raw = {s: [list(h), *([[""] * len(h) for _ in range(5)])]
+                    for s, h in HEADERS.items()}
+        for s, cols in FORMULA.items():
+            for col in cols:
+                self.raw[s][1][col] = "=ARRAYFORMULA()"
+        self.calls = 0
+        self.fault = fault
+
+    def fetch_sheet_metadata(self, **_):
+        return {"spreadsheetId": self.id, "sheets": [
+            {"properties": {"title": s, "sheetId": sid,
+                            "gridProperties": {"rowCount": count,
+                                               "columnCount": len(HEADERS[s])}}}
+            for s, (sid, count) in self.layout.items()
+        ]}
+
+    def values_get(self, range_name, *, params):
+        from copy import deepcopy
+
+        sheet = range_name.split("!")[0].strip("'")
+        grid = deepcopy(self.raw[sheet])
+        if params["valueRenderOption"] == "UNFORMATTED_VALUE":
+            for i, cells in enumerate(grid[1:], 1):
+                if not cells[0]:
+                    for col in FORMULA.get(sheet, ()):
+                        cells[col] = ""
+                    continue
+                if sheet == "RaceAssessments":
+                    values = {14: sum(cells[9:14]), 15: "YES", 16: "YES",
+                              17: "YES", 29: "YES", 30: "YES", 32: "YES"}
+                elif sheet == "RaceFieldSnapshots":
+                    values = {16: "|".join(str(v) for v in cells[:3]),
+                              17: "YES", 18: "YES", 20: "YES"}
+                else:
+                    values = {}
+                for col, value in values.items():
+                    grid[i][col] = "NO" if self.fault == "formula" else value
+        return {"values": grid}
+
+    def batch_update(self, body):
+        self.calls += 1
+        for request in body["requests"]:
+            update = request["updateCells"]
+            start = update["start"]
+            sheet = next(s for s, v in self.layout.items() if v[0] == start["sheetId"])
+            col = start["columnIndex"]
+            assert col not in FORMULA.get(sheet, ())
+            value = update["rows"][0]["values"][0]["userEnteredValue"]
+            self.raw[sheet][start["rowIndex"]][col] = next(iter(value.values()))
+        if self.fault == "timeout":
+            raise TimeoutError
+
+
+def _isolated_args(monkeypatch, *, expired=False):
+    from hbi import phase_a_ledger_writer as writer
+
+    p, e, validated, sha, positions = inputs()
+    deadline = datetime.now(UTC) + timedelta(seconds=-1 if expired else 60)
+    monkeypatch.setattr(writer, "prepare_live",
+                        lambda *a, **kw: (validated, positions, deadline))
+    return p, e, {"expected_sha": sha, "read_rechecks": lambda _: None,
+                  "race_bytes": b"TEST_ONLY", "starts_bytes": b"TEST_ONLY"}
+
+
+@pytest.mark.parametrize("fault", [None, "timeout", "formula"])
+def test_isolated_authenticated_transport_mock(monkeypatch, fault):
+    from hbi.phase_a_ledger_writer import write_isolated_sheets
+
+    sheet = FakeIsolatedSpreadsheet(monkeypatch, fault=fault)
+    p, e, kwargs = _isolated_args(monkeypatch)
+    answer = write_isolated_sheets(sheet, p, e, **kwargs)
+    assert answer["status"] == ("READBACK_MISMATCH" if fault == "formula"
+                                else "WRITE_CONFIRMED")
+    assert answer["production_written"] is False
+    if fault == "timeout":
+        assert answer["reason"] == "ACK_UNKNOWN_READBACK_CONFIRMED"
+    notes = json.loads(sheet.raw["RaceAssessments"][1][26])
+    assert notes["sports_first"] == e["sports_first"]
+    assert notes["mispricing_candidate"] == e["mispricing_candidate"]
+    second = write_isolated_sheets(sheet, p, e, **kwargs)
+    assert second["status"] == ("VALIDATION_FAILED" if fault == "formula"
+                                else "ALREADY_WRITTEN_VERIFIED")
+    assert sheet.calls == 1
+
+
+@pytest.mark.parametrize("fault", ["destination", "occupied", "expired", "anchor"])
+def test_isolated_authenticated_transport_refuses_unsafe_batch(monkeypatch, fault):
+    from hbi.phase_a_ledger_writer import write_isolated_sheets
+
+    sheet = FakeIsolatedSpreadsheet(monkeypatch)
+    p, e, kwargs = _isolated_args(monkeypatch, expired=fault == "expired")
+    if fault == "destination":
+        sheet.id = "not-authorized"
+    elif fault == "occupied":
+        sheet.raw["RunLog"][1][0] = "existing"
+    elif fault == "anchor":
+        sheet.raw["RaceAssessments"][1][14] = ""
+    answer = write_isolated_sheets(sheet, p, e, **kwargs)
+    assert answer["status"] == "VALIDATION_FAILED"
+    assert sheet.calls == 0
+
+@pytest.mark.parametrize("stage", ["preflight", "write", "readback"])
+def test_isolated_transport_error_is_redacted_and_never_retried(monkeypatch, stage):
+    from hbi.phase_a_ledger_writer import write_isolated_sheets
+
+    sheet = FakeIsolatedSpreadsheet(monkeypatch)
+    p, e, kwargs = _isolated_args(monkeypatch)
+    original_read = sheet.values_get
+    original_write = sheet.batch_update
+
+    def failing_read(*args, **options):
+        if stage == "preflight" or (stage == "readback" and sheet.calls):
+            raise PermissionError("private-provider-error")
+        return original_read(*args, **options)
+
+    def failing_write(body):
+        if stage == "write":
+            sheet.calls += 1
+            raise TimeoutError("private-provider-error")
+        return original_write(body)
+
+    monkeypatch.setattr(sheet, "values_get", failing_read)
+    monkeypatch.setattr(sheet, "batch_update", failing_write)
+    answer = write_isolated_sheets(sheet, p, e, **kwargs)
+    if stage == "preflight":
+        assert answer["status"] == "VALIDATION_FAILED"
+        assert answer["reason"] == "ISOLATED_PREFLIGHT_TRANSPORT_FAILED"
+        assert sheet.calls == 0
+    else:
+        assert answer["status"] == "READBACK_MISMATCH"
+        assert answer["reason"] == "WRITE_STATUS_OR_FORMULA_UNVERIFIED"
+        assert sheet.calls == 1
+    assert "private-provider-error" not in json.dumps(answer)

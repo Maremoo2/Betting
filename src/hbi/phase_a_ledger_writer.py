@@ -1,4 +1,4 @@
-"""006B: test-only Phase A row planning and exact readback. No live adapter."""
+"""Phase A row planning, isolated before-start checks, and exact readback."""
 from __future__ import annotations
 
 import hashlib
@@ -147,6 +147,10 @@ def plan_test(packet, envelope, result, expected_sha, positions):
     choice = envelope["mispricing_candidate"]
     require(int(choice["selection_id"]) in active and any(r["start_number"] == int(choice["selection_id"])
             and r["horse_name"] == choice["horse_name"] for r in runners), "CANDIDATE")
+    sports_first = envelope["sports_first"]
+    require(int(sports_first["selection_id"]) in active and any(
+        r["start_number"] == int(sports_first["selection_id"])
+        and r["horse_name"] == sports_first["horse_name"] for r in runners), "SPORTS_FIRST")
     scores = result["scores"]
     require(scores == draft["champion_provisional"] and set(scores) == set(SCORES)
             and sum(scores.values()) == result["total_preview"]
@@ -157,7 +161,9 @@ def plan_test(packet, envelope, result, expected_sha, positions):
     uri = receipts[0]["url"]
     notes = json.dumps({"mode": "TEST_ONLY", "classification_preview": result["classification_preview"],
                         "packet": expected_sha, "draft": result["draft_sha256"],
-                        "receipts": receipts, "draft_body": draft}, ensure_ascii=False, sort_keys=True)
+                        "receipts": receipts, "draft_body": draft,
+                        "sports_first": sports_first, "mispricing_candidate": choice},
+                       ensure_ascii=False, sort_keys=True)
     fields = []
     for runner in sorted(runners, key=lambda r: r["start_number"]):
         n = runner["start_number"]
@@ -196,6 +202,55 @@ def key(sheet, item):
     return item[HEADERS[sheet][0]]
 
 
+def prepare_isolated_batch(plan, sheet_ids, grids):
+    """Compile TEST rows for the first empty data rows without touching formulas."""
+    require(plan.keys() == sheet_ids.keys() == grids.keys() == HEADERS.keys(),
+            "SCHEMA_CHANGED")
+    requests = []
+    expected = {}
+    for sheet, headers in HEADERS.items():
+        grid = grids[sheet]
+        require(bool(grid) and grid[0] == headers, "SCHEMA_CHANGED")
+        formulas = FORMULA.get(sheet, ())
+        for row_index, values in enumerate(grid[1:], start=1):
+            for col, value in enumerate(values):
+                if row_index == 1 and col in formulas:
+                    require(isinstance(value, str) and value.startswith("="),
+                            "FORMULA_ANCHOR_MISSING")
+                else:
+                    require(value == "", "TARGET_NOT_EMPTY")
+        require(not formulas or len(grid) > 1 and len(grid[1]) > max(formulas),
+                "FORMULA_ANCHOR_MISSING")
+        require(len(grid) >= len(plan[sheet]) + 1, "TARGET_WINDOW_UNVERIFIED")
+        expected[sheet] = []
+        for row_index, item in enumerate(plan[sheet], start=1):
+            item = row(sheet, **item)
+            require(isinstance(item[headers[0]], str) and "_TEST_" in item[headers[0]],
+                    "NON_TEST_ROW")
+            if sheet == "RaceAssessments":
+                # The copied formula accepts these domain values. TEST IDs and
+                # the RunLog keep the write outside production accounting.
+                preview = json.loads(item["notes"])["classification_preview"]
+                require(preview in ("A_WATCH", "BELOW_THRESHOLD"), "SCORE_BINDING")
+                item["assessment_status"] = {
+                    "A_WATCH": "FULLY_ASSESSED", "BELOW_THRESHOLD": "BELOW_THRESHOLD",
+                }[preview]
+            expected[sheet].append(item)
+            for col, name in enumerate(headers):
+                if name not in item:
+                    continue
+                value = item[name]
+                require(type(value) in (str, int), "UNSUPPORTED_CELL_TYPE")
+                field = "stringValue" if isinstance(value, str) else "numberValue"
+                requests.append({"updateCells": {
+                    "start": {"sheetId": sheet_ids[sheet], "rowIndex": row_index,
+                              "columnIndex": col},
+                    "rows": [{"values": [{"userEnteredValue": {field: value}}]}],
+                    "fields": "userEnteredValue",
+                }})
+    return requests, expected
+
+
 class MemoryLedger:
     """Only in-memory adapter. Faults model provider behavior; no Sheets connection."""
     def __init__(self, fault=None):
@@ -232,8 +287,54 @@ def result(status, reason=""):
             "production_written": False, "live_write_authority": False, "bet_authority": False}
 
 
-def write_live(*args, **kwargs):
-    return result("VALIDATION_FAILED", "LIVE_FINALIZER_NOT_IMPLEMENTED")
+def prepare_live(packet, envelope, *, expected_sha, read_rechecks, race_bytes, starts_bytes):
+    """Prepare source-bound TEST rows and their last allowed submission time."""
+    from .phase_a_contract import adapt_ready_packet
+    from .phase_a_finalizer import evaluate_test_candidate
+
+    require(callable(read_rechecks), "LIVE_RECHECK_READER_REQUIRED")
+    try:
+        require(packet["replay_only"] is False, "REPLAY_PACKET")
+        adapted = adapt_ready_packet(packet, expected_packet_sha256=expected_sha)
+        deadline = min(adapted["deadline"], adapted["start"] - timedelta(minutes=4))
+        require(datetime.now(UTC) < deadline, "LIVE_CUTOFF")
+        positions = positions_from_collector(packet, race_bytes, starts_bytes)
+        try:
+            rechecks = read_rechecks(expected_sha)
+        except PermissionError as exc:
+            raise ValueError("READ_AUTH_REJECTED") from exc
+        except OSError as exc:
+            raise ValueError("LIVE_RECHECK_UNAVAILABLE") from exc
+        now = datetime.now(UTC)
+        require(now < deadline, "LIVE_CUTOFF")
+        validated = evaluate_test_candidate(
+            packet, envelope, expected_packet_sha256=expected_sha,
+            rechecks=rechecks, reference_time=now,
+        )
+        write_deadline = min(deadline, min(
+            rechecks.roster_checked_at, rechecks.archive_checked_at, rechecks.ledger_checked_at,
+        ) + timedelta(seconds=30))
+    except (TypeError, KeyError, AttributeError, OverflowError) as exc:
+        raise ValueError("INVALID_LIVE_INPUT") from exc
+    return validated, positions, write_deadline
+
+
+def write_live(adapter, packet, envelope, *, expected_sha=None, read_rechecks=None,
+               race_bytes=None, starts_bytes=None):
+    """Exercise real-clock finalization with an isolated Ledger and read-only rechecks."""
+    if type(adapter) is not MemoryLedger:
+        return result("VALIDATION_FAILED", "LOCAL_ADAPTER_REQUIRED")
+    try:
+        validated, positions, write_deadline = prepare_live(
+            packet, envelope, expected_sha=expected_sha, read_rechecks=read_rechecks,
+            race_bytes=race_bytes, starts_bytes=starts_bytes,
+        )
+    except ValueError as exc:
+        return result("VALIDATION_FAILED", str(exc) or type(exc).__name__)
+    return write_test(
+        adapter, packet, envelope, validated, expected_sha, positions,
+        write_deadline=write_deadline,
+    )
 
 
 def write_collector_replay(adapter, packet, envelope, *, expected_sha, rechecks,
@@ -249,7 +350,7 @@ def write_collector_replay(adapter, packet, envelope, *, expected_sha, rechecks,
     return validated, write_test(adapter, packet, envelope, validated, expected_sha, positions)
 
 
-def write_test(adapter, packet, envelope, validated, expected_sha, positions):
+def write_test(adapter, packet, envelope, validated, expected_sha, positions, *, write_deadline=None):
     # Exact class check prevents this test harness from accepting a real adapter.
     if type(adapter) is not MemoryLedger:
         return result("VALIDATION_FAILED", "LOCAL_ADAPTER_REQUIRED")
@@ -287,6 +388,8 @@ def write_test(adapter, packet, envelope, validated, expected_sha, positions):
     if before != "EMPTY":
         return result({"FULL": "ALREADY_WRITTEN_VERIFIED", "PARTIAL": "PARTIAL_WRITE",
                        "CONFLICT": "DUPLICATE_CONFLICT"}[before])
+    if write_deadline is not None and datetime.now(UTC) >= write_deadline:
+        return result("SOURCE_STALE", "LIVE_CUTOFF_OR_RECHECK_EXPIRED")
     try:
         adapter.write(plan)
     except TimeoutError:
@@ -297,3 +400,181 @@ def write_test(adapter, packet, envelope, validated, expected_sha, positions):
         return result("READBACK_MISMATCH", "WRITE_STATUS_UNKNOWN")
     return result({"FULL": "WRITE_CONFIRMED", "EMPTY": "WRITE_FAILED", "PARTIAL": "PARTIAL_WRITE",
                    "CONFLICT": "READBACK_MISMATCH"}[after])
+
+# Pin only the hash of the authorized private test workbook ID. No credential,
+# production workbook ID, scheduler or default invocation is introduced.
+ISOLATED_ID_SHA256 = "0849e10983b88ad0340e901a374ea9fd7dbcb4b43c74b3c32178724b5290e23d"
+ISOLATED_LAYOUT = {
+    "RaceAssessments": (4000115, 1501),
+    "RaceFieldSnapshots": (4000116, 1508),
+    "RunLog": (4000101, 1500),
+    "PreWatchSelectionAudit": (4000127, 1000),
+    "PreWatchWriteAudit": (4000128, 1000),
+}
+
+
+def _isolated_identity(spreadsheet):
+    identity = spreadsheet.id
+    require(isinstance(identity, str)
+            and hashlib.sha256(identity.encode()).hexdigest() == ISOLATED_ID_SHA256,
+            "ISOLATED_DESTINATION_REQUIRED")
+    return identity
+
+
+def _isolated_grids(spreadsheet, render):
+    """Read bounded existing workbook ranges; never create or resize a sheet."""
+    identity = _isolated_identity(spreadsheet)
+    metadata = spreadsheet.fetch_sheet_metadata(params={
+        "fields": "spreadsheetId,sheets(properties(sheetId,title,gridProperties))",
+    })
+    require(metadata["spreadsheetId"] == identity, "ISOLATED_DESTINATION_REQUIRED")
+    tabs = {s["properties"]["title"]: s["properties"] for s in metadata["sheets"]}
+    grids = {}
+    for sheet, headers in HEADERS.items():
+        sid, count = ISOLATED_LAYOUT[sheet]
+        props = tabs[sheet]
+        require(props["sheetId"] == sid and props["gridProperties"]["rowCount"] == count
+                and props["gridProperties"]["columnCount"] >= len(headers), "SCHEMA_CHANGED")
+        width = len(headers)
+        end = (chr(64 + width) if width <= 26 else "A" + chr(64 + width - 26))
+        values = spreadsheet.values_get(
+            f"'{sheet}'!A1:{end}{count}", params={"valueRenderOption": render},
+        ).get("values", [])
+        require(len(values) <= count and all(len(r) <= width for r in values),
+                "SCHEMA_CHANGED")
+        grid = [list(r) + [""] * (width - len(r)) for r in values]
+        grid.extend([[""] * width for _ in range(count - len(grid))])
+        require(grid[0] == headers, "SCHEMA_CHANGED")
+        grids[sheet] = grid
+    return grids
+
+
+def _isolated_batch_from_grids(plan, grids):
+    """Use the existing compiler on an empty template retaining original anchors."""
+    empty = {s: [list(g[0]), *([[""] * len(HEADERS[s])
+                                for _ in range(len(g) - 1)])] for s, g in grids.items()}
+    for s, columns in FORMULA.items():
+        for col in columns:
+            empty[s][1][col] = grids[s][1][col]
+    ids = {s: layout[0] for s, layout in ISOLATED_LAYOUT.items()}
+    return prepare_isolated_batch(plan, ids, empty)
+
+
+def _isolated_formula_values(sheet, item):
+    if sheet == "RaceAssessments":
+        total = sum(item[k] for k in HEADERS[sheet][9:14])
+        gate = "YES" if item["assessment_status"] == "FULLY_ASSESSED" else "NO"
+        return {14: total, 15: "YES", 16: gate, 17: "YES",
+                29: "YES", 30: "YES", 32: "YES"}
+    if sheet == "RaceFieldSnapshots":
+        member = "|".join(str(v) for v in key(sheet, item))
+        return {16: member, 17: "YES", 18: "YES", 20: "YES"}
+    return {}
+
+
+def _isolated_inspect(raw, expected):
+    """Accept only the exact entire five-tab non-formula payload or an empty target."""
+    empty = True
+    matches = True
+    for sheet, headers in HEADERS.items():
+        for index, cells in enumerate(raw[sheet][1:]):
+            item = expected[sheet][index] if index < len(expected[sheet]) else {}
+            for col, name in enumerate(headers):
+                if col in FORMULA.get(sheet, ()):
+                    continue
+                value = cells[col]
+                empty = empty and value == ""
+                matches = matches and value == item.get(name, "")
+    return "FULL" if matches else "EMPTY" if empty else "CONFLICT"
+
+
+def _isolated_readback(spreadsheet, expected, initial):
+    raw = _isolated_grids(spreadsheet, "FORMULA")
+    for sheet, columns in FORMULA.items():
+        for col in columns:
+            require(raw[sheet][1][col] == initial[sheet][1][col], "FORMULA_ANCHOR_CHANGED")
+    require(_isolated_inspect(raw, expected) == "FULL", "ROW_READBACK_MISMATCH")
+    effective = _isolated_grids(spreadsheet, "UNFORMATTED_VALUE")
+    require(_isolated_inspect(effective, expected) == "FULL", "ROW_READBACK_MISMATCH")
+    for sheet, columns in FORMULA.items():
+        for index, cells in enumerate(effective[sheet][1:]):
+            item = expected[sheet][index] if index < len(expected[sheet]) else None
+            values = _isolated_formula_values(sheet, item) if item else {}
+            require(all(cells[col] == values.get(col, "") for col in columns),
+                    "FORMULA_READBACK_MISMATCH")
+
+
+def _isolated_transport_errors():
+    """Recognize optional Sheets/auth/HTTP errors without making them core dependencies."""
+    errors = (OSError,)
+    try:
+        from gspread.exceptions import GSpreadException
+    except ImportError:
+        GSpreadException = None
+    if GSpreadException is not None:
+        errors += (GSpreadException,)
+    try:
+        from google.auth.exceptions import GoogleAuthError
+    except ImportError:
+        GoogleAuthError = None
+    if GoogleAuthError is not None:
+        errors += (GoogleAuthError,)
+    try:
+        from requests.exceptions import RequestException
+    except ImportError:
+        RequestException = None
+    if RequestException is not None:
+        errors += (RequestException,)
+    return errors
+
+
+def write_isolated_sheets(spreadsheet, packet, envelope, *, expected_sha,
+                          read_rechecks, race_bytes, starts_bytes):
+    """Manual TEST-only authenticated transport using a pre-opened gspread workbook.
+
+    Caller must supply the real independent recheck reader. No credentials are
+    obtained here. No authority for production or PIT is granted by a test write.
+    An ambiguous ACK is reconciled once by reading; it is never retried.
+    """
+    transport_errors = _isolated_transport_errors()
+    validation_errors = (ValueError, TypeError, KeyError, AttributeError, OverflowError)
+    try:
+        _isolated_identity(spreadsheet)
+        validated, positions, deadline = prepare_live(
+            packet, envelope, expected_sha=expected_sha, read_rechecks=read_rechecks,
+            race_bytes=race_bytes, starts_bytes=starts_bytes,
+        )
+        plan = plan_test(packet, envelope, validated, expected_sha, positions)
+        raw = _isolated_grids(spreadsheet, "FORMULA")
+        requests, expected = _isolated_batch_from_grids(plan, raw)
+        before = _isolated_inspect(raw, expected)
+        if before == "FULL":
+            _isolated_readback(spreadsheet, expected, raw)
+            return result("ALREADY_WRITTEN_VERIFIED")
+        require(before == "EMPTY", "TARGET_NOT_EMPTY")
+        # Reuse the compiler's stricter blank-window and formula checks on the
+        # actual grid, not merely on the reconstructed template.
+        requests, expected = prepare_isolated_batch(
+            plan, {s: v[0] for s, v in ISOLATED_LAYOUT.items()}, raw,
+        )
+        _isolated_identity(spreadsheet)
+        require(datetime.now(UTC) < deadline, "LIVE_CUTOFF_OR_RECHECK_EXPIRED")
+    except transport_errors:
+        return result("VALIDATION_FAILED", "ISOLATED_PREFLIGHT_TRANSPORT_FAILED")
+    except validation_errors as exc:
+        # Never include provider exception bodies, which may contain private data.
+        reason = str(exc) if type(exc) is ValueError and re.fullmatch(
+            r"[A-Z0-9_]+", str(exc)
+        ) else "ISOLATED_PREFLIGHT_FAILED"
+        return result("VALIDATION_FAILED", reason)
+    ack_unknown = False
+    try:
+        spreadsheet.batch_update({"requests": requests})
+    except transport_errors:
+        ack_unknown = True  # Read once; never resubmit an ambiguous write.
+    try:
+        _isolated_readback(spreadsheet, expected, raw)
+    except (*transport_errors, *validation_errors):
+        return result("READBACK_MISMATCH", "WRITE_STATUS_OR_FORMULA_UNVERIFIED")
+    return result("WRITE_CONFIRMED", "ACK_UNKNOWN_READBACK_CONFIRMED" if ack_unknown else "")
+
