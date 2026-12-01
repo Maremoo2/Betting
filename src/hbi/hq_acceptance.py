@@ -21,13 +21,18 @@ from .prospective_outcome_scorecard import _capture, clock, digest
 from .providers.rikstoto import RikstotoClient
 
 
-def pinned_zip(root, artifact_id, expected, *, download=False):
+COLLECTOR_REPOSITORY = "Maremoo2/rikstoto-program-collector"
+
+
+def pinned_zip(root, artifact_id, expected, *, download=False, repository=None):
     if not re.fullmatch(r"[1-9][0-9]*", artifact_id):
         raise ValueError("Invalid artifact ID")
     target = root / f"{artifact_id}.zip"
     if not target.exists() and download:
-        repository = os.environ["GITHUB_REPOSITORY"]
-        if repository != "Maremoo2/Betting":
+        if os.environ["GITHUB_REPOSITORY"] != "Maremoo2/Betting":
+            raise ValueError("Unexpected archive repository")
+        repository = repository or "Maremoo2/Betting"
+        if repository not in {"Maremoo2/Betting", COLLECTOR_REPOSITORY}:
             raise ValueError("Unexpected archive repository")
         body = subprocess.check_output(["gh", "api", f"repos/{repository}/actions/artifacts/{artifact_id}/zip"])
         if digest(body) != expected:
@@ -73,8 +78,27 @@ def run(config, archive, stage, output, *, download=False, saved_result=None):
     ]
     if "--ledger" not in args:
         args = [*args, *rebuild_daily_ledger(args, stage)]
+    aggregate_args = []
+    source = config.get("norwegian_aggregate_source")
+    if source is not None:
+        if (source.get("repository") != COLLECTOR_REPOSITORY
+                or source.get("date") != args[args.index("--date") + 1]
+                or any(arg.startswith("--norwegian-aggregate-") for arg in args)
+                or "result_race_id" in config):
+            raise ValueError("Invalid Norwegian daily aggregate source contract")
+        if source.get("status") == "VERIFIED_ARCHIVE":
+            if not re.fullmatch(r"[0-9a-f]{64}", source.get("sha256", "")):
+                raise ValueError("Invalid Norwegian aggregate archive pin")
+            if source["artifact_id"] in config["artifacts"]:
+                raise ValueError("Norwegian aggregate archive role collision")
+            morning = pinned_zip(archive, source["artifact_id"], source["sha256"],
+                                 download=download, repository=COLLECTOR_REPOSITORY)
+            aggregate_args = ["--norwegian-aggregate-replay", "--norwegian-aggregate-archive",
+                              str(morning), "--norwegian-aggregate-archive-sha", source["sha256"]]
+        elif source.get("status") != "BLOCKED" or not source.get("reason"):
+            raise ValueError("Invalid Norwegian aggregate source status")
     if "result_race_id" not in config:
-        return render_daily(args, archive, stage, output, config)
+        return render_daily(args, archive, stage, output, config, aggregate_args=aggregate_args)
     result = stage / "official"
     if saved_result is not None:
         shutil.copytree(saved_result, result)
@@ -227,7 +251,7 @@ def latest_saved_result(archive, race):
     return target, version
 
 
-def render_daily(args, archive, stage, output, config):
+def render_daily(args, archive, stage, output, config, *, aggregate_args=()):
     """Attach official results for all started races in the original programme."""
     from datetime import UTC, datetime
 
@@ -342,7 +366,7 @@ def render_daily(args, archive, stage, output, config):
     if attachments and "result_versions" not in config:
         at = command.index("--report-at") + 1
         command[at] = max(clock(command[at]), datetime.now(UTC)).isoformat()
-    subprocess.run([*command, *attachments, "--output", str(output)], check=True)
+    subprocess.run([*command, *attachments, *aggregate_args, "--output", str(output)], check=True)
     rendered = json.loads((output / "betting-hq.json").read_bytes())
     if "score_example" in config:
         score = replay_score_example(config, archive, stage / "score-example")
@@ -355,6 +379,11 @@ def render_daily(args, archive, stage, output, config):
                "scored": sum(bool((r["official"] or {}).get("scores")) for r in rendered["races"]),
                "report_sha256": digest((output / "betting-hq.json").read_bytes()),
                "bet_authority": False, "pit_certified": False}
+    if aggregate_args and rendered.get("aggregate_research_coverage") is None:
+        raise ValueError("Norwegian aggregate overlay missing from rendered report")
+    if "norwegian_aggregate_source" in config:
+        summary["norwegian_aggregate_source"] = config["norwegian_aggregate_source"]
+        summary["aggregate_research_coverage"] = rendered.get("aggregate_research_coverage")
     _put_once(output / "daily-status.json", json.dumps(summary, indent=2).encode())
     return summary
 

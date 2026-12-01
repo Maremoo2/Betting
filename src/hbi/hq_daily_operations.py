@@ -3,12 +3,13 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zipfile import ZipFile
 
-from .hq_acceptance import pinned_zip, run
+from .hq_acceptance import COLLECTOR_REPOSITORY, pinned_zip, run
 from .private_win_archive import _put_once
 from .prospective_outcome_scorecard import digest
 from .providers.rikstoto import OSLO
@@ -42,7 +43,47 @@ def day_runs(day):
     )
 
 
-def inventory(day, archive):
+def morning_aggregate_source(day, archive):
+    """Select only the exact scheduled Oslo-day original; never a latest fallback."""
+    source = {"repository": COLLECTOR_REPOSITORY, "date": day.isoformat()}
+
+    def blocked(reason):
+        return {**source, "status": "BLOCKED", "reason": reason}
+
+    start = datetime.combine(day, datetime.min.time(), tzinfo=OSLO)
+    end = start + timedelta(days=1)
+    query = f"created={start.date() - timedelta(days=1)}..{end.date()}"
+    endpoint = (f"repos/{COLLECTOR_REPOSITORY}/actions/workflows/rikstoto-morning.yml/runs"
+                f"?branch=main&event=schedule&{query}&per_page=100")
+    try:
+        runs = [r for page in pages(endpoint) for r in page["workflow_runs"]
+                if start <= datetime.fromisoformat(r["created_at"]) < end
+                and r.get("event") == "schedule" and r.get("head_branch") == "main"
+                and r.get("status") == "completed" and r.get("conclusion") == "success"]
+        if len(runs) != 1:
+            return blocked("MORNING_RUN_MISSING_OR_AMBIGUOUS")
+        run_id = runs[0]["id"]
+        if type(run_id) is not int or run_id < 1:
+            raise ValueError("Invalid Collector run ID")
+        source["run_id"] = run_id
+        matches = [a for page in pages(f"repos/{COLLECTOR_REPOSITORY}/actions/runs/{run_id}/artifacts?per_page=100")
+                   for a in page["artifacts"] if a["name"] == "rikstoto-morning-programs"]
+        if len(matches) != 1 or matches[0].get("expired") is not False:
+            return blocked("MORNING_ORIGINAL_MISSING_OR_AMBIGUOUS")
+        artifact = matches[0]
+        pin = artifact.get("digest") or ""
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", pin):
+            return blocked("MORNING_ORIGINAL_PIN_MISSING")
+        if type(artifact.get("id")) is not int or artifact["id"] < 1:
+            raise ValueError("Invalid Collector artifact ID")
+        artifact_id = str(artifact["id"])
+        pinned_zip(archive, artifact_id, pin[7:], download=True, repository=COLLECTOR_REPOSITORY)
+    except subprocess.CalledProcessError:
+        return blocked("MORNING_ORIGINAL_ACCESS_UNAVAILABLE")
+    return {**source, "status": "VERIFIED_ARCHIVE", "artifact_id": artifact_id, "sha256": pin[7:]}
+
+
+def inventory(day, archive, *, norwegian_aggregate_replay=False):
     runs = day_runs(day)
     pinned = {}
 
@@ -136,8 +177,11 @@ def inventory(day, archive):
             if role in members:
                 artifact = members[role][0]
                 args.extend([option, f"{artifact}.zip", member_pin(artifact, member)])
-    return {"artifacts": pinned, "state_artifact": files["db"][0], "args": args,
-            "runs": [r["id"] for r in runs], "gaps": gaps, "compare_atg_calendar": True}
+    config = {"artifacts": pinned, "state_artifact": files["db"][0], "args": args,
+              "runs": [r["id"] for r in runs], "gaps": gaps, "compare_atg_calendar": True}
+    if norwegian_aggregate_replay:
+        config["norwegian_aggregate_source"] = morning_aggregate_source(day, archive)
+    return config
 
 
 def main():
@@ -145,10 +189,12 @@ def main():
     parser.add_argument("--date", required=True, type=date.fromisoformat)
     for name in ("archive", "stage", "output"):
         parser.add_argument(f"--{name}", required=True, type=Path)
+    parser.add_argument("--norwegian-aggregate-replay", action="store_true",
+                        help="Opt-in daily isolated aggregate replay; never canonical admission")
     args = parser.parse_args()
     archive = args.archive.resolve()
     archive.mkdir(parents=True, exist_ok=True)
-    config = inventory(args.date, archive)
+    config = inventory(args.date, archive, norwegian_aggregate_replay=args.norwegian_aggregate_replay)
     snapshot = json.dumps(config, indent=2, sort_keys=True).encode()
     _put_once(archive / f"day-{digest(snapshot)}.json", snapshot)
     output = args.output.resolve()
