@@ -208,7 +208,7 @@ def test_missing_live_races_is_not_green(monkeypatch):
     import hbi.live_smoke as smoke
 
     class EmptyCollector:
-        def __init__(self, store):
+        def __init__(self, store, *, atg_client=None):
             pass
 
         def discover(self, now):

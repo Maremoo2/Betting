@@ -175,3 +175,61 @@ def test_atg_alias_does_not_duplicate_norwegian_programme(rikstoto_track, atg_tr
     assert calendar_only_races(calendar, day, [
         {"track": rikstoto_track, "country": "NO", "number": 1},
     ]) == []
+
+
+def test_aggregate_overlay_keeps_frozen_model_and_swedish_route_unchanged(monkeypatch):
+    from hbi import norwegian_aggregate_replay
+    from hbi.hq_daily_report import attach_norwegian_aggregate_replays
+
+    norwegian = {"race_id": "RIKSTOTO:OR_NR_2026-11-21:1", "country": "NO",
+                 "analysis": None, "roster_sha256": "pin", "start": None,
+                 "runners": [{"number": 1, "name": "Horse", "scratch": False}]}
+    swedish = {"race_id": "RIKSTOTO:S1_NR_2026-11-21:1", "country": "SE",
+               "analysis": {"existing": True}, "runners": [], "roster_sha256": None}
+    result = {"status": "ISOLATED_REPLAY_NOT_ADMITTED",
+              "source_hashes": {"starts": "pin"},
+              "scheduled_start_utc": "2026-11-21T15:00:00+00:00",
+              "replay_as_of_utc": "2026-11-21T06:00:00+00:00",
+              "roster": [{"selection_id": "1", "horse_name": "Horse", "scratched": False}],
+              "champion": {"1": 1.0}, "core": {"1": 1.0}, "source_quality": "PDF_AGGREGATE_ONLY"}
+    monkeypatch.setattr(norwegian_aggregate_replay, "replay", lambda *a, **k: result)
+    report = {"races": [norwegian, swedish]}
+    attach_norwegian_aggregate_replays(report, "archive", source_as_of=None)
+    assert norwegian["analysis"] is None
+    assert "aggregate_replay" not in swedish
+    assert swedish["analysis"] == {"existing": True}
+    assert report["aggregate_research_coverage"]["NO"]["aggregate_replay_fields"] == 1
+    assert report["aggregate_research_coverage"]["SE"]["canonical_frozen_model_fields"] == 1
+    norwegian["roster_sha256"] = "other"
+    attach_norwegian_aggregate_replays(report, "archive", source_as_of=None)
+    assert norwegian["aggregate_replay"]["reason"] == "AGGREGATE_REPORT_ROSTER_HASH_CONFLICT"
+    assert report["aggregate_research_coverage"]["NO"]["aggregate_replay_fields"] == 0
+
+
+def test_separate_pinned_archive_preserves_revision_and_earliest_cutoff(tmp_path, monkeypatch):
+    from hbi import norwegian_aggregate_replay
+    from hbi.hq_daily_report import attach_norwegian_aggregate_replays
+
+    path = tmp_path / "pre.zip"
+    path.write_bytes(b"synthetic pin test")
+    pin = digest(path.read_bytes())
+    race = {"race_id": "RIKSTOTO:OR_NR_2026-11-21:1", "country": "NO", "analysis": None,
+            "roster_sha256": "later", "start": "2026-11-21T14:55:00+00:00",
+            "runners": [{"number": 1, "name": "Horse", "scratch": True}]}
+    result = {"status": "ISOLATED_REPLAY_NOT_ADMITTED", "source_hashes": {"starts": "pre"},
+              "scheduled_start_utc": "2026-11-21T15:00:00+00:00",
+              "replay_as_of_utc": "2026-11-21T06:00:00+00:00",
+              "roster": [{"selection_id": "1", "horse_name": "Horse", "scratched": False}],
+              "champion": {"1": 1.0}, "core": {"1": 1.0}, "source_quality": "PDF_AGGREGATE_ONLY"}
+    monkeypatch.setattr(norwegian_aggregate_replay, "replay", lambda *a, **k: dict(result))
+    report = {"races": [race]}
+    with pytest.raises(ValueError, match="ARCHIVE_SHA_CONFLICT"):
+        attach_norwegian_aggregate_replays(report, path, source_as_of=None, archive_sha="wrong")
+    attach_norwegian_aggregate_replays(report, path, source_as_of=None, archive_sha=pin)
+    assert race["aggregate_replay"]["report_roster_relation"] == "DIFFERENT_CAPTURE_SCRATCH_CHANGE"
+    assert race["aggregate_replay"]["report_schedule_revision"] is True
+    assert race["aggregate_replay"]["report_conservative_cutoff_utc"] == "2026-11-21T14:51:00+00:00"
+    assert race["analysis"] is None and race["runners"][0]["scratch"] is True
+    result["replay_as_of_utc"] = "2026-11-21T14:51:00+00:00"
+    attach_norwegian_aggregate_replays(report, path, source_as_of=None, archive_sha=pin)
+    assert race["aggregate_replay"]["reason"] == "AGGREGATE_REPORT_AFTER_EARLIEST_T4"

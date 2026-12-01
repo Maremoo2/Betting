@@ -188,3 +188,162 @@ def test_live_result_falls_back_to_verified_archive_only_for_unavailable_source(
         if status == "LINKED":
             assert summary["results"][0]["result_version_sha256"] == version
             assert summary["results"][0]["retrieval"] == "ARCHIVED_AFTER_SOURCE_UNAVAILABLE"
+
+
+@pytest.fixture
+def morning_inventory(monkeypatch, tmp_path):
+    from datetime import date
+
+    from hbi import hq_daily_operations as daily
+
+    day = date(2026, 11, 29)
+    archive = tmp_path / "123.zip"
+    archive.write_bytes(b"test morning bytes")
+    pin = hashlib.sha256(archive.read_bytes()).hexdigest()
+    state = {"runs": [{"id": 101, "event": "schedule", "head_branch": "main",
+                       "status": "completed", "conclusion": "success",
+                       "created_at": "2026-11-29T06:20:00Z"}],
+             "artifacts": [{"id": 123, "name": "rikstoto-morning-programs",
+                            "expired": False, "digest": "sha256:" + pin}], "requests": []}
+
+    def pages(endpoint):
+        state["requests"].append(endpoint)
+        if "/workflows/" in endpoint:
+            return [{"workflow_runs": state["runs"]}]
+        assert endpoint.endswith("/101/artifacts?per_page=100")
+        return [{"artifacts": state["artifacts"]}]
+
+    monkeypatch.setattr(daily, "pages", pages)
+    return daily, day, state, pin
+
+
+def test_daily_morning_archive_exact_oslo_day_and_pin(morning_inventory, tmp_path):
+    daily, day, state, pin = morning_inventory
+    row = state["runs"][0]
+    state["runs"].extend([{**row, "created_at": "2026-11-28T22:59:59Z"},
+                          {**row, "created_at": "2026-11-29T23:00:00Z"},
+                          {**row, "event": "workflow_dispatch"}])
+    result = daily.morning_aggregate_source(day, tmp_path)
+    assert result == {"repository": daily.COLLECTOR_REPOSITORY, "date": day.isoformat(),
+                      "status": "VERIFIED_ARCHIVE", "run_id": 101,
+                      "artifact_id": "123", "sha256": pin}
+    assert len(state["requests"]) == 2
+    assert all(daily.COLLECTOR_REPOSITORY in request for request in state["requests"])
+
+
+@pytest.mark.parametrize("case,reason", [
+    ("no-run", "MORNING_RUN_MISSING_OR_AMBIGUOUS"),
+    ("two-runs", "MORNING_RUN_MISSING_OR_AMBIGUOUS"),
+    ("no-artifact", "MORNING_ORIGINAL_MISSING_OR_AMBIGUOUS"),
+    ("two-artifacts", "MORNING_ORIGINAL_MISSING_OR_AMBIGUOUS"),
+    ("expired", "MORNING_ORIGINAL_MISSING_OR_AMBIGUOUS"),
+    ("no-pin", "MORNING_ORIGINAL_PIN_MISSING"),
+])
+def test_daily_morning_missing_or_ambiguous_is_not_admitted(morning_inventory, tmp_path, case, reason):
+    daily, day, state, _ = morning_inventory
+    if case == "no-run":
+        state["runs"].clear()
+    elif case == "two-runs":
+        state["runs"].append({**state["runs"][0], "id": 102})
+    elif case == "no-artifact":
+        state["artifacts"].clear()
+    elif case == "two-artifacts":
+        state["artifacts"].append({**state["artifacts"][0], "id": 124})
+    elif case == "expired":
+        state["artifacts"][0]["expired"] = True
+    else:
+        state["artifacts"][0]["digest"] = None
+    result = daily.morning_aggregate_source(day, tmp_path)
+    assert result["status"] == "BLOCKED" and result["reason"] == reason
+    assert "artifact_id" not in result
+
+
+def test_daily_morning_corruption_cannot_fallback(morning_inventory, tmp_path):
+    daily, day, _, _ = morning_inventory
+    (tmp_path / "123.zip").write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="SHA mismatch"):
+        daily.morning_aggregate_source(day, tmp_path)
+
+
+def test_daily_morning_access_failure_is_explicit(morning_inventory, tmp_path, monkeypatch):
+    import subprocess
+
+    daily, day, _, _ = morning_inventory
+
+    def fail(*_):
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(daily, "pages", fail)
+    result = daily.morning_aggregate_source(day, tmp_path)
+    assert result["reason"] == "MORNING_ORIGINAL_ACCESS_UNAVAILABLE"
+
+
+def test_collector_archive_download_is_bound_to_named_repository(monkeypatch, tmp_path):
+    from hbi import hq_acceptance as acceptance
+
+    body = b"morning download"
+    pin = hashlib.sha256(body).hexdigest()
+    called = []
+    monkeypatch.setenv("GITHUB_REPOSITORY", "Maremoo2/Betting")
+
+    def download(command):
+        called.append(command)
+        return body
+
+    monkeypatch.setattr(acceptance.subprocess, "check_output", download)
+    assert acceptance.pinned_zip(tmp_path, "123", pin, download=True,
+                                 repository=acceptance.COLLECTOR_REPOSITORY).read_bytes() == body
+    assert called == [["gh", "api", "repos/Maremoo2/rikstoto-program-collector/actions/artifacts/123/zip"]]
+    with pytest.raises(ValueError, match="Unexpected archive repository"):
+        acceptance.pinned_zip(tmp_path, "124", pin, download=True, repository="other/repo")
+
+
+@pytest.mark.parametrize("status", ["VERIFIED_ARCHIVE", "BLOCKED"])
+def test_daily_source_is_pinned_and_only_added_to_final_report(tmp_path, monkeypatch, status):
+    import json
+    from zipfile import ZipFile
+
+    from hbi import hq_acceptance as acceptance
+
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    with ZipFile(archive / "1.zip", "w") as state:
+        state.writestr("core003-pilot.sqlite", b"isolated state fixture")
+    body = b"isolated morning fixture"
+    (archive / "2.zip").write_bytes(body)
+    pin = hashlib.sha256(body).hexdigest()
+    source = {"repository": acceptance.COLLECTOR_REPOSITORY, "date": "2026-11-29", "status": status}
+    if status == "VERIFIED_ARCHIVE":
+        source.update(artifact_id="2", sha256=pin, run_id=3)
+    else:
+        source["reason"] = "MORNING_ORIGINAL_ACCESS_UNAVAILABLE"
+    config = {"artifacts": {"1": hashlib.sha256((archive / "1.zip").read_bytes()).hexdigest()},
+              "state_artifact": "1", "args": ["--date", "2026-11-29", "--report-at",
+                  "2026-11-29T22:00:00Z", "--ledger", "ledger.zip"],
+              "runs": [], "gaps": [], "result_versions": {}, "norwegian_aggregate_source": source}
+    commands = []
+
+    def render(command, **_):
+        commands.append(command)
+        destination = acceptance.Path(command[-1])
+        destination.mkdir(exist_ok=True)
+        report = {"races": []}
+        if "--norwegian-aggregate-replay" in command:
+            report["aggregate_research_coverage"] = {"NO": {"aggregate_replay_fields": 0}}
+        (destination / "betting-hq.json").write_text(json.dumps(report))
+
+    monkeypatch.setattr(acceptance.subprocess, "run", render)
+    summary = acceptance.run(config, archive, tmp_path / "stage", tmp_path / "out")
+    assert "--norwegian-aggregate-replay" not in commands[0]
+    assert summary["norwegian_aggregate_source"] == source
+    assert summary["model_freezes"] == summary["scored"] == 0
+    if status == "VERIFIED_ARCHIVE":
+        assert "--norwegian-aggregate-replay" in commands[1]
+        assert commands[1][commands[1].index("--norwegian-aggregate-archive-sha") + 1] == pin
+        assert summary["aggregate_research_coverage"]["NO"]["aggregate_replay_fields"] == 0
+    else:
+        assert "--norwegian-aggregate-replay" not in commands[1]
+        assert summary["aggregate_research_coverage"] is None
+    source["date"] = "2026-11-28"
+    with pytest.raises(ValueError, match="Invalid Norwegian daily aggregate source contract"):
+        acceptance.run(config, archive, tmp_path / "stage2", tmp_path / "out2")

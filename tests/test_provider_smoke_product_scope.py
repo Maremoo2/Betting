@@ -30,7 +30,7 @@ def runtime(monkeypatch):
             return NOW
 
     class Collector:
-        def __init__(self, store):
+        def __init__(self, store, *, atg_client=None):
             pass
 
         def discover(self, now):
@@ -122,3 +122,58 @@ def test_workflow_keeps_mandatory_gate_and_diagnostic_failure_distinct():
     assert "steps.diagnostic.outcome" in diagnostic
     assert "mandatory_for_product': False" in diagnostic
     assert "hbi-provider-diagnostic-dk-fr-" in diagnostic
+
+
+def test_same_response_diagnostics_keep_identity_failure_and_exclude_market():
+    from hbi.providers.atg import AtgFetchResult
+
+    target = race("NO")
+    target.raceday_name = "Varig Orkla"
+    client = smoke._SmokeAtgClient()
+    client.reset()
+    calendar = {"tracks": [{"name": "Orkla", "countryCode": "NO", "sport": "trot",
+                            "races": [{"number": 1, "id": "provider-1", "status": "upcoming",
+                                       "startTime": target.start_time.isoformat()}]}]}
+    game = {"races": [{"id": "provider-1", "sport": "monté", "track": {"countryCode": "NO"},
+                       "status": "upcoming", "startTime": target.start_time.isoformat(),
+                       "starts": [{"number": 8, "horse": {"name": "Example"},
+                                   "pools": {"odds": 100}, "scratched": False}]}]}
+    client.calendar = AtgFetchResult("calendar", calendar, True, 200, 1)
+    client.game = AtgFetchResult("game", game, True, 200, 1)
+    evidence = {"passed": False, "runners": [{"selection_id": "8", "horse_name": "Example (S)",
+                                            "reason": "IDENTITY_NOT_UNIQUE_OR_MISMATCH"}]}
+    observed = smoke._diagnose_atg(client, target, evidence)
+    assert observed["calendar_track_candidates"][0]["start_delta_seconds"] == 0
+    assert observed["game_race"]["sport"] == "monté"
+    assert observed["unmatched_runner_candidates"][0]["candidates"] == [
+        {"number": 8, "horse_name": "Example", "scratched": False,
+         "same_number": True, "same_normalized_name": False}]
+    assert "odds" not in str(observed)
+    assert evidence["passed"] is False
+    client.reset()
+    absent = smoke._diagnose_atg(client, target, evidence)
+    assert absent["calendar_receipt"] is None and absent["game_race"] is None
+    assert absent["unmatched_runner_candidates"] == []
+
+
+def test_diagnostic_client_reuses_original_requests(monkeypatch):
+    from hbi.providers.atg import AtgClient, AtgFetchResult
+
+    calls = []
+
+    def fetch(self, url, **kwargs):
+        calls.append(url)
+        return AtgFetchResult(url, None, False, 503, 1)
+
+    monkeypatch.setattr(AtgClient, "_fetch", fetch)
+    client = smoke._SmokeAtgClient()
+    client.reset()
+    target = race("NO")
+    cal = client.calendar_day(NOW.date())
+    game = client.race_game("provider-1")
+    assert client.calendar is cal and client.game is game
+    observed = smoke._diagnose_atg(client, target, {"passed": False})
+    assert len(calls) == 2
+    assert observed["calendar_receipt"]["http_status"] == 503
+    assert observed["calendar_track_candidates"] == []
+    assert observed["game_race"] is None
