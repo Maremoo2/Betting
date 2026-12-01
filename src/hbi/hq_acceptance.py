@@ -20,7 +20,6 @@ from .private_win_archive import _put_once
 from .prospective_outcome_scorecard import _capture, clock, digest
 from .providers.rikstoto import RikstotoClient
 
-
 COLLECTOR_REPOSITORY = "Maremoo2/rikstoto-program-collector"
 
 
