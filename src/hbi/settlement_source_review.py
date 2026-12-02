@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 from pathlib import Path
 
 
@@ -20,7 +21,118 @@ def positive_number(value):
     except (ValueError,TypeError,OverflowError):return None
 
 
-def assess_winner_settlement(*, ticket, complete, raceday, cached_winner=None, source_attested=False):
+def number_set(rows):
+    if not isinstance(rows, list) or not rows:
+        return None
+    result = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        n = row.get("startNumber")
+        if type(n) is not int or n <= 0 or str(n) in result:
+            return None
+        result.add(str(n))
+    return result
+
+
+def scratch_set(body, number):
+    rows = body.get(str(number))
+    if not isinstance(rows, list):
+        return None
+    values = set()
+    for row in rows:
+        n = row.get("startNumber") if isinstance(row, dict) else row
+        if type(n) is not int or n <= 0 or str(n) in values:
+            return None
+        values.add(str(n))
+    return values
+
+
+def physical_gate(*, ticket, race, listed, frozen, bodies, cached):
+    """Require conservative field/result binding; never infer missing scratches."""
+    blockers = []
+    key, no = ticket["provider_raceday_key"], race["race_no"]
+    if ticket["race_id"] != f"RIKSTOTO:{key}:{no}" or key[-10:] != race["race_date"]:
+        blockers.append("PHYSICAL_RACE_MISMATCH")
+    if any(bodies.get(k) is None for k in ("complete", "day", "starts", "scratched")):
+        return blockers + ["ORIGINAL_SOURCE_UNAVAILABLE"]
+    rows = bodies["starts"].get(str(no))
+    all_numbers = number_set(rows)
+    if all_numbers is None or all_numbers != set(listed):
+        return blockers + ["ORIGINAL_FIELD_MISMATCH"]
+    if any(
+        row.get("horseName") != listed[str(row["startNumber"])]
+        or type(row.get("isScratched")) is not bool
+        for row in rows
+    ):
+        return blockers + ["ORIGINAL_RUNNER_NAME_OR_SCRATCH_UNVERIFIED"]
+    scratched = {str(row["startNumber"]) for row in rows if row["isScratched"]}
+    explicit = scratch_set(bodies["scratched"], no)
+    if explicit is None or explicit != scratched:
+        blockers.append("SCRATCH_SOURCE_UNKNOWN_OR_CONFLICT")
+    if all_numbers - scratched != frozen:
+        blockers.append("ACTIVE_FIELD_CHANGED_FROM_FREEZE")
+    selection = str(json.loads(ticket["selections_json"])[0])
+    if selection in scratched or selection not in frozen:
+        blockers.append("SELECTED_PARTICIPATION_NOT_VERIFIED")
+    complete = bodies["complete"]
+    result_rows = complete.get("results")
+    numbers = number_set(result_rows)
+    if numbers not in (all_numbers, all_numbers - scratched):
+        blockers.append("COMPLETE_RESULT_FIELD_MISMATCH")
+    if complete.get("isComplete") is not True:
+        blockers.append("OFFICIAL_RESULT_NOT_COMPLETE")
+    winners = [
+        str(row["startNumber"]) for row in (result_rows or [])
+        if isinstance(row, dict) and row.get("place") == 1 and "startNumber" in row
+    ]
+    if len(winners) != 1 or winners[0] != cached:
+        blockers.append("OFFICIAL_WINNER_MISMATCH_OR_AMBIGUOUS")
+    if len(winners) == 1:
+        try:
+            payout = bodies["day"]["finalOdds"]["winOdds"][str(no)]
+            entry = payout[winners[0]]
+            value = entry.get("odds")
+            if (entry.get("payoutStatus") != "Dividends" or isinstance(value, bool)
+                    or not math.isfinite(float(value)) or float(value) <= 0):
+                blockers.append("WINNING_DIVIDEND_UNVERIFIED")
+            price = (payout.get(selection) or {}).get("odds")
+            if price is not None and (
+                isinstance(price, bool) or not math.isfinite(float(price)) or float(price) <= 0
+            ):
+                blockers.append("SELECTED_FINAL_PRICE_INVALID")
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            blockers.append("WINNING_DIVIDEND_UNVERIFIED")
+    return blockers
+
+
+def no_auto_g1_candidate(row):
+    """Exact literal documented by DNT result labels, not a generic g-code parser."""
+    return (
+        isinstance(row, dict)
+        and type(row.get("place")) is int and row["place"] == 0
+        and row.get("kmTime") == "g1 a"
+        and positive_number(row.get("odds")) is not None
+        and row.get("scratched") is not True
+    )
+
+
+def no_auto_g1_context(ticket, race):
+    key, number = ticket.get("provider_raceday_key"), race.get("race_no")
+    return (
+        ticket.get("provider") == "rikstoto" and ticket.get("product") == "V"
+        and race.get("country") == "NO" and race.get("discipline") == "trot"
+        and race.get("start_method") == "Auto"
+        and isinstance(key, str)
+        and re.fullmatch(r"[A-Z0-9]+_NR_\d{4}-\d{2}-\d{2}", key) is not None
+        and type(number) is int and number > 0
+        and ticket.get("race_id") == f"RIKSTOTO:{key}:{number}"
+        and key[-10:] == race.get("race_date")
+    )
+
+
+def assess_winner_settlement(*, ticket, complete, raceday, cached_winner=None,
+                             source_attested=False, reviewed_no_auto_g1=False):
     response={'schema':'WIN_SETTLEMENT_EVIDENCE_REVIEW_V1','read_only':True,
               'ticket_id':ticket.get('ticket_id'), 'decision_status':ticket.get('status'),
               'source_attested':bool(source_attested), 'eligible_for_bookkeeping':False,
@@ -60,7 +172,8 @@ def assess_winner_settlement(*, ticket, complete, raceday, cached_winner=None, s
     if cached_winner is not None and str(cached_winner)!=winner:
         reasons.append('CACHED_WINNER_DISAGREES_WITH_RAW_SOURCE');return response
     finish,selrow=places[selection]
-    if finish==0 and not (selrow.get('kmTime')=='Dsk' and positive_number(selrow.get('odds')) is not None):
+    scoped_g1 = source_attested and reviewed_no_auto_g1 and no_auto_g1_candidate(selrow)
+    if finish==0 and not ((selrow.get('kmTime')=='Dsk' and positive_number(selrow.get('odds')) is not None) or scoped_g1):
         reasons.append('ZERO_FINISH_NOT_PROVEN_DISQUALIFIED_PARTICIPANT');return response
     day_key=ticket.get('provider_raceday_key')
     race_number=ticket.get('race_number')
