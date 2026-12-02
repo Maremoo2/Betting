@@ -1,7 +1,14 @@
 """Test only the exact-state acceptance guard, not a new settlement engine."""
 import copy
+import importlib.util
+from pathlib import Path
 
-from scripts.p0_settlement_exact_state_replay import number_set, physical_gate, scratch_set
+PATH = Path(__file__).resolve().parents[1] / "scripts" / "p0_settlement_exact_state_replay.py"
+SPEC = importlib.util.spec_from_file_location("p0_settlement_exact_state_replay", PATH)
+assert SPEC and SPEC.loader
+module = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(module)
+number_set, physical_gate, scratch_set = module.number_set, module.physical_gate, module.scratch_set
 
 
 def fixture():

@@ -11,7 +11,6 @@ import hashlib
 import json
 import math
 import re
-import sqlite3
 import tempfile
 import zipfile
 from datetime import UTC, datetime
