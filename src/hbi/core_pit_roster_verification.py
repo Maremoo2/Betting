@@ -402,6 +402,22 @@ class VerifiedCollectorEvidence:
     version_identical_to_t4: bool
 
 
+@dataclass(frozen=True)
+class AuthenticatedCollectorEvidence(VerifiedCollectorEvidence):
+    """Internal capability returned by the authenticated GitHub ZIP verifier.
+
+    The base class is also used by offline replay; its fields alone must never
+    grant LIVE authority. Trust boundary: executable verifier code, not JSON.
+    """
+
+    artifact_id: int
+    artifact_available_at_utc: str
+    collector_head_sha: str
+    manifest_sha256: str
+    starts_sha256: str
+    pdf_sha256: str
+
+
 def attest_t4_receipt(
     receipt: dict, *, receipt_dir: Path,
     model_report: dict | None, model_raw: bytes | None,
@@ -416,10 +432,12 @@ def attest_t4_receipt(
     """
     if provenance_mode not in {"LIVE", "TEST_ONLY"}:
         raise ValueError("INVALID_PROVENANCE_MODE")
-    if provenance_mode == "LIVE" and not isinstance(collector_archive, VerifiedCollectorEvidence):
-        collector_origin_wired = False
-    else:
-        collector_origin_wired = isinstance(collector_archive, VerifiedCollectorEvidence)
+    live = provenance_mode == "LIVE"
+    collector_origin_wired = isinstance(collector_archive, AuthenticatedCollectorEvidence)
+    if live and not collector_origin_wired:
+        # Neither a JSON assertion nor a locally replayed archive can grant
+        # LIVE origin authority or clear source-publication diagnostics.
+        collector_archive = None
     if isinstance(collector_archive, VerifiedCollectorEvidence):
         collector_archive = asdict(collector_archive)
     blocks: set[str] = set(receipt.get("blockers", []))
@@ -556,6 +574,25 @@ def attest_t4_receipt(
             if not runner.get("history_source_uri"):
                 blocks.add("MODEL_HISTORY_SOURCE_MISSING")
 
+    # The existing Collector handoff explicitly records that its ATG join
+    # does not attest a cross-provider identifier (including non-TMP IDs).
+    # This interface has no independently authenticated identity proof yet.
+    # Wire origin only; do not accidentally promote research-only models.
+    if live:
+        blocks.add("IDENTITY_CROSS_PROVIDER_NOT_ATTESTED")
+
+    if live and collector_origin_wired:
+        starts = next((row for row in evidence if row["role"] == "starts"), {})
+        available = parse_time(collector_archive.get("artifact_available_at_utc"))
+        if (
+            available is None or t4 is None or available >= t4
+            or starts.get("sha256") != collector_archive.get("starts_sha256")
+            or collector_archive.get("race_id") != race_id
+        ):
+            collector_origin_wired = False
+            collector_archive = None
+            blocks.add("AUTHENTICATED_COLLECTOR_BINDING_MISMATCH")
+
     # A distinct original Collector archive must be authenticated and replayed
     # against the actual source bytes. A caller-provided boolean is not proof.
     if collector_archive is None:
@@ -587,8 +624,7 @@ def attest_t4_receipt(
             blocks.discard("SOURCE_PUBLICATION_UNATTESTED")
     # A purported LIVE Collector attestation supplied as an arbitrary JSON
     # dictionary must never be trusted. Require a separate authenticated
-    # GitHub artifact verifier entrypoint, which is deliberately not in this
-    # first read-only sidecar integration.
+    # GitHub artifact verifier entrypoint, not the offline replay helper.
     if provenance_mode == "LIVE" and not collector_origin_wired:
         blocks.add("INDEPENDENT_COLLECTOR_ORIGIN_GATE_NOT_WIRED")
     contract_pass = not blocks
@@ -612,6 +648,10 @@ def attest_t4_receipt(
         ),
         "independent_pit_certified": status == "INDEPENDENT_PIT_CERTIFIED",
         "blockers": sorted(blocks), "sources": evidence,
+        "collector_origin_verified": live and collector_origin_wired,
+        "authenticated_collector_evidence": (
+            collector_archive if live and collector_origin_wired else None
+        ),
         "model_report_sha256": model_digest,
         "model_report_frozen_at_utc": (
             model_report.get("report_created_at_utc") if model_report else None
