@@ -7,15 +7,22 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
+import re
 import sqlite3
+import stat
+import subprocess
+import tempfile
 import time
+import zipfile
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .core_pit_roster_verification import (
+    AuthenticatedCollectorEvidence,
     VerifiedCollectorEvidence,
     attest_t4_receipt,
     parse_rikstoto_roster,
@@ -314,11 +321,10 @@ def _collector_meeting_source_path(
 def verify_collector_original(
     collector_root: Path, provenance_path: Path, receipt: dict,
 ) -> VerifiedCollectorEvidence | None:
-    """Replay independently archived original PDF + /starts bytes and SHA.
+    """Offline original PDF + /starts replay; not a LIVE origin capability.
 
-    The provenance file must be created only by the workflow's authenticated
-    gh Actions download step. Never accept arbitrary provider-side assurance
-    or a final/result-time roster as a substitute for these original bytes.
+    A provenance document alone is not authentication. The LIVE wrapper
+    obtains exact original bytes and metadata directly through GitHub.
     """
     try:
         origin = json.loads(provenance_path.read_text(encoding="utf-8"))
@@ -327,11 +333,12 @@ def verify_collector_original(
         race_no = int(receipt["race_number"])
         t4 = parse_time(receipt["t_minus_4_utc"])
         race_start = parse_time(receipt["canonical_start_utc"])
+        from .collector_handoff import authenticated_collector_origin
+
         if (
             t4 is None or race_start is None
-            or origin.get("source_repository") != "Maremoo2/rikstoto-program-collector"
-            or origin.get("event") != "schedule"
-            or origin.get("conclusion") != "success"
+            or race_id != f"RIKSTOTO:{key}:{race_no}"
+            or not authenticated_collector_origin(origin)
             or origin.get("workflow_name") != "Daily Rikstoto full programs – 07 Oslo"
             or origin.get("obtained_via_authenticated_gh_cli") is not True
             or type(origin.get("github_run_id")) is not int
@@ -445,6 +452,226 @@ def verify_collector_original(
         return None
 
 
+# Bound the existing original-artifact recovery to one archive per attestation.
+_MAX_COLLECTOR_ZIP = 64 * 1024 * 1024
+_MAX_COLLECTOR_EXPANDED = 256 * 1024 * 1024
+
+
+def _github_bytes(endpoint: str) -> bytes:
+    """Use the existing authenticated gh transport. Never expose token/stderr."""
+    return subprocess.run(
+        ["gh", "api", endpoint], check=True, capture_output=True, timeout=30,
+    ).stdout
+
+
+def recover_authenticated_collector(provenance_path: Path):
+    """Treat staged provenance solely as a locator, not a source of authority.
+
+    Re-fetch exact run + artifact metadata and original ZIP via authenticated
+    GitHub API. Return a reason on failure, with no extracted local fallback.
+    """
+    from .collector_handoff import SOURCE_REPO
+
+    try:
+        if provenance_path.is_symlink():
+            raise ValueError("COLLECTOR_LOCATOR_SYMLINK")
+        locator = json.loads(provenance_path.read_bytes())
+        run_id = locator.get("github_run_id")
+        if type(run_id) is not int or run_id <= 0:
+            raise ValueError("COLLECTOR_RUN_ID_INVALID")
+        base = f"repos/{SOURCE_REPO}/actions"
+        run = json.loads(_github_bytes(f"{base}/runs/{run_id}"))
+        if run.get("id") != run_id:
+            raise ValueError("COLLECTOR_RUN_ID_CONFLICT")
+        inventory = json.loads(_github_bytes(f"{base}/runs/{run_id}/artifacts?per_page=100"))
+        items = inventory["artifacts"]
+        if not isinstance(items, list) or inventory["total_count"] != len(items):
+            raise ValueError("COLLECTOR_ARTIFACT_INVENTORY_INCOMPLETE")
+        matches = [item for item in items if item.get("name") == "rikstoto-morning-programs"]
+        if len(matches) != 1:
+            raise ValueError("COLLECTOR_ARTIFACT_NOT_UNIQUE")
+        artifact = matches[0]
+        artifact_id = artifact.get("id")
+        size = artifact.get("size_in_bytes")
+        expected = artifact.get("digest")
+        link = artifact.get("workflow_run") or {}
+        repo_id = (run.get("repository") or {}).get("id")
+        head_repo_id = (run.get("head_repository") or {}).get("id")
+        if (
+            type(artifact_id) is not int or artifact_id <= 0
+            or type(size) is not int or not 0 < size <= _MAX_COLLECTOR_ZIP
+            or not isinstance(expected, str) or not re.fullmatch("sha256:[0-9a-f]{64}", expected)
+            or artifact.get("expired") is not False
+            or link.get("id") != run_id or link.get("head_branch") != "main"
+            or link.get("head_sha") != run.get("head_sha")
+            or type(repo_id) is not int or repo_id <= 0 or repo_id != head_repo_id
+            or link.get("repository_id") != repo_id or link.get("head_repository_id") != head_repo_id
+        ):
+            raise ValueError("COLLECTOR_ARTIFACT_METADATA_CONFLICT")
+        raw = _github_bytes(f"{base}/artifacts/{artifact_id}/zip")
+        if len(raw) != size or "sha256:" + digest(raw) != expected:
+            raise ValueError("COLLECTOR_ARCHIVE_HASH_OR_SIZE_MISMATCH")
+        return (run, artifact, raw), "AUTHENTICATED_ZIP_RECOVERED"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
+        # No provider payload, token, stderr, or untrusted path in logs.
+        reason = str(exc) if isinstance(exc, ValueError) and str(exc).startswith("COLLECTOR_") else "COLLECTOR_AUTHENTICATED_DOWNLOAD_UNAVAILABLE"
+        return None, reason
+
+
+def verify_live_collector_original(recovered, receipt: dict, receipt_dir: Path):
+    """Re-use offline replay only AFTER authenticating the original ZIP.
+
+    Availability, metadata and exact T4 starts bytes are bound to this race.
+    Identity/history/model requirements remain separate PIT blockers.
+    """
+    from .collector_handoff import (
+        OriginalArchive, select_collector_run,
+    )
+
+    if recovered is None:
+        return None, "COLLECTOR_AUTHENTICATED_ARCHIVE_UNAVAILABLE"
+    run, artifact, raw = recovered
+    try:
+        key = receipt["raceday_key"]
+        race_id = receipt["race_id"]
+        number = receipt["race_number"]
+        t4 = parse_time(receipt["t_minus_4_utc"])
+        start = parse_time(receipt["canonical_start_utc"])
+        if (
+            type(number) is not int or number <= 0
+            or race_id != f"RIKSTOTO:{key}:{number}"
+            or t4 is None or start is None or t4 > start - timedelta(minutes=4)
+        ):
+            raise ValueError("COLLECTOR_PHYSICAL_RACE_OR_CUTOFF_INVALID")
+        actor = run.get("actor") or {}
+        if (
+            select_collector_run([run], {key[-10:]}, t4 - timedelta(microseconds=1)) is None
+            or type(actor.get("id")) is not int or actor["id"] <= 0
+            or not isinstance(actor.get("login"), str) or not actor["login"]
+        ):
+            raise ValueError("COLLECTOR_RUN_ORIGIN_OR_CLOCK_UNVERIFIED")
+        created = parse_time(run.get("created_at"))
+        completed = parse_time(run.get("updated_at"))
+        uploaded = parse_time(artifact.get("created_at"))
+        updated = parse_time(artifact.get("updated_at"))
+        if (
+            any(value is None for value in (created, completed, uploaded, updated))
+            or not created <= uploaded <= updated <= completed < t4
+        ):
+            raise ValueError("COLLECTOR_ARTIFACT_NOT_AVAILABLE_BEFORE_T4")
+
+        # Recheck original T4 bytes, source clocks and field/scratch/clock
+        # semantics, not merely the receipt's caller-provided booleans.
+        bodies = {}
+        for role in ("racedays", "starts", "scratched"):
+            row = receipt["sources"][role]
+            request = parse_time(row.get("request_started_at_utc"))
+            observed = parse_time(row.get("source_observed_at_utc"))
+            received = parse_time(row.get("collector_received_at_utc"))
+            path = receipt_dir / (role + ".raw.json")
+            if (
+                row.get("raw_path") != path.name or path.is_symlink()
+                or row.get("http_status") != 200
+                or any(value is None for value in (request, observed, received))
+                or not request <= observed <= received < t4
+            ):
+                raise ValueError("COLLECTOR_T4_ORIGINAL_OR_CLOCK_UNVERIFIED")
+            body = path.read_bytes()
+            if digest(body) != row.get("raw_sha256"):
+                raise ValueError("COLLECTOR_T4_ORIGINAL_HASH_MISMATCH")
+            bodies[role] = body
+        parsed, error = parse_rikstoto_roster(bodies["starts"].decode("utf-8"), number, key)
+        if error or parsed is None:
+            raise ValueError("COLLECTOR_T4_STARTS_INVALID")
+        flags = _scratch_set(json.loads(bodies["scratched"]), number)
+        if flags is None or flags != set(parsed["all"]) - set(parsed["active"]):
+            raise ValueError("COLLECTOR_T4_SCRATCH_CONFLICT")
+        if _schedule_start(json.loads(bodies["racedays"]), race_id) != start:
+            raise ValueError("COLLECTOR_T4_RACE_CLOCK_CONFLICT")
+
+        # Exact ZIP digest is checked by the authenticated recovery. Refuse
+        # duplicate members, traversal, symlinks and oversized extraction.
+        with tempfile.TemporaryDirectory(prefix="pit-collector-") as folder:
+            root = Path(folder) / "original"
+            root.mkdir()
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                members = zf.infolist()
+                if (
+                    len(members) > 10000
+                    or len({item.filename for item in members}) != len(members)
+                    or sum(item.file_size for item in members) > _MAX_COLLECTOR_EXPANDED
+                ):
+                    raise ValueError("COLLECTOR_UNSAFE_ZIP_MEMBERS")
+                for item in members:
+                    name = item.filename.rstrip("/")
+                    member = PurePosixPath(name)
+                    mode = stat.S_IFMT(item.external_attr >> 16)
+                    if (
+                        not name or "\\" in name or member.is_absolute()
+                        or member.as_posix() != name
+                        or any(part in ("", ".", "..") for part in name.split("/"))
+                        or mode not in (0, stat.S_IFDIR, stat.S_IFREG)
+                    ):
+                        raise ValueError("COLLECTOR_UNSAFE_ZIP_MEMBERS")
+                zf.extractall(root)
+
+            archive = OriginalArchive(root)
+            starts_receipt, original_starts = archive.request(key, "starts", race_id, t4)
+            pdf_receipt, original_pdf = archive.request(key, "pdf", race_id, t4)
+            for record, status in ((starts_receipt, "JSON_OK"), (pdf_receipt, "PDF_OK")):
+                when = parse_time(record.get("at_utc"))
+                if (
+                    record.get("status") != status
+                    or record.get("raw_readback_verified") is not True
+                    or when is None or not created <= when <= uploaded < t4
+                ):
+                    raise ValueError("COLLECTOR_MANIFEST_CLOCK_OR_READBACK_UNVERIFIED")
+            if original_starts != bodies["starts"]:
+                raise ValueError("COLLECTOR_T4_VERSION_MISMATCH")
+            # This provenance document is constructed ONLY from the authenticated
+            # API response, outside the extracted archive. The offline reader
+            # still performs its existing complete PDF/roster/race checks.
+            origin = Path(folder) / "authenticated-origin.json"
+            origin.write_text(json.dumps({
+                "source_repository": run["repository"]["full_name"],
+                "github_run_id": run["id"],
+                "created_at_utc": run["created_at"],
+                "event": run["event"],
+                "conclusion": run["conclusion"],
+                "workflow_name": run["name"],
+                "workflow_id": run["workflow_id"],
+                "workflow_path": run["path"],
+                "head_branch": run["head_branch"],
+                "head_repository": run["head_repository"]["full_name"],
+                "actor_id": actor["id"],
+                "actor_login": actor["login"],
+                "obtained_via_authenticated_gh_cli": True,
+            }), encoding="utf-8")
+            replay = verify_collector_original(root, origin, receipt)
+            if replay is None:
+                raise ValueError("COLLECTOR_ORIGINAL_FULL_FIELD_REPLAY_BLOCKED")
+            return AuthenticatedCollectorEvidence(
+                race_id=race_id,
+                archive_sha256=digest(raw),
+                github_run_id=run["id"],
+                source_repository=run["repository"]["full_name"],
+                observed_at_utc=replay.observed_at_utc,
+                original_bytes_sha256_verified=True,
+                full_field_pdf_startlist_reconciled=True,
+                origin_authenticated_independently=True,
+                version_identical_to_t4=True,
+                artifact_id=artifact["id"],
+                artifact_available_at_utc=completed.isoformat(),
+                collector_head_sha=run["head_sha"],
+                manifest_sha256=digest(archive.manifest_raw),
+                starts_sha256=digest(original_starts),
+                pdf_sha256=digest(original_pdf),
+            ), "AUTHENTICATED_COLLECTOR_ORIGIN_VERIFIED"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, UnicodeError, zipfile.BadZipFile, RuntimeError) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) and str(exc).startswith("COLLECTOR_") else "COLLECTOR_AUTHENTICATED_REPLAY_BLOCKED"
+        return None, reason
+
+
 def run_attestation(
     receipts: Path, model_reports: Path, out: Path,
     prior_reports: Path | None = None,
@@ -479,6 +706,14 @@ def run_attestation(
                 models.setdefault(race_id, []).append((
                     freeze, value, raw, str(report_path)
                 ))
+    # The local extracted directory remains a transport locator only. The
+    # original ZIP is retrieved once from GitHub, never trusted from disk.
+    recovered, recovery_status = (
+        recover_authenticated_collector(collector_provenance)
+        if index["records"] and collector_root is not None
+        and collector_provenance is not None and collector_provenance.is_file()
+        else (None, "COLLECTOR_AUTHENTICATED_ARCHIVE_UNAVAILABLE")
+    )
     results = []
     for row in index["records"]:
         receipt_path = receipts / row["receipt_path"]
@@ -503,17 +738,16 @@ def run_attestation(
             receipt["blockers"] = sorted(
                 set(receipt.get("blockers", [])) | {"AMBIGUOUS_SAME_INSTANT_MODEL_FREEZE"}
             )
-        independent = (
-            verify_collector_original(collector_root, collector_provenance, receipt)
-            if collector_root is not None and collector_provenance is not None
-            and collector_root.is_dir() and collector_provenance.is_file()
-            else None
+        independent, origin_status = (
+            verify_live_collector_original(recovered, receipt, receipt_path.parent)
+            if recovered is not None else (None, recovery_status)
         )
         result = attest_t4_receipt(
             receipt, receipt_dir=receipt_path.parent,
             model_report=model, model_raw=raw, collector_archive=independent,
             provenance_mode="LIVE",
         )
+        result["collector_origin_status"] = origin_status
         result["model_report_artifact_path"] = chosen[3] if chosen else None
         results.append(result)
     output = {

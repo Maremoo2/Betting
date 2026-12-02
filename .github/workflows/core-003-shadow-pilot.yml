@@ -773,6 +773,8 @@ jobs:
 
       - name: Independently audit T-4 source receipts against frozen reports
         if: always()
+        env:
+          GH_TOKEN: ${{ secrets.CLOUD_RUN_COLLECTOR_READ_TOKEN || github.token }}
         run: |
           if [ -f pit003a-source-receipts/index.json ]; then
             python -m hbi.core_t4_receipt attest \

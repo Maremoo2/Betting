@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import zipfile
 from datetime import UTC, datetime, timedelta
 
 import fitz
@@ -521,3 +522,122 @@ def test_t4_capacity_prefers_nordic_race_over_earlier_french_race():
     plan = plan_t4_source_receipts(conn, now=T4 - timedelta(minutes=2), max_races=1)
     assert [r["race_id"] for r in plan["eligible"]] == ["SE"]
     assert {r["race_id"] for r in plan["excluded"] if r["reason"] == "NOT_PROCESSED_CAPACITY"} == {"NO", "FR"}
+
+
+def _authenticated_zip_fixture(tmp_path, receipt_dir):
+    from hbi.collector_handoff import COLLECTOR_WORKFLOW_ID, SOURCE_REPO
+
+    root, origin = _original_collector_fixture(tmp_path, receipt_dir)
+    manifest = next(root.glob("**/manifest.json"))
+    data = json.loads(manifest.read_bytes())
+    for row in data["requests"]:
+        row["raw_readback_verified"] = True
+        row["status"] = "JSON_OK" if row["url"].endswith("/starts") else "PDF_OK"
+    manifest.write_text(json.dumps(data))
+    origin.write_text(json.dumps({"github_run_id": 123}))
+    archive = tmp_path / "collector.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        for path in sorted(root.rglob("*")):
+            if path.is_file() and path != origin:
+                zf.write(path, path.relative_to(root).as_posix())
+    raw = archive.read_bytes()
+    created = (T4 - timedelta(hours=4)).isoformat()
+    uploaded = (T4 - timedelta(hours=2)).isoformat()
+    completed = (T4 - timedelta(hours=1)).isoformat()
+    run = {
+        "id": 123, "name": "Daily Rikstoto full programs – 07 Oslo",
+        "event": "workflow_dispatch", "workflow_id": COLLECTOR_WORKFLOW_ID,
+        "path": ".github/workflows/rikstoto-morning.yml", "head_branch": "main",
+        "head_sha": "a" * 40, "status": "completed", "conclusion": "success",
+        "created_at": created, "updated_at": completed,
+        "actor": {"id": 41898282, "login": "github-actions[bot]"},
+        "repository": {"id": 12, "full_name": SOURCE_REPO},
+        "head_repository": {"id": 12, "full_name": SOURCE_REPO},
+    }
+    artifact = {
+        "id": 456, "name": "rikstoto-morning-programs", "expired": False,
+        "created_at": uploaded, "updated_at": uploaded,
+        "digest": "sha256:" + digest(raw), "size_in_bytes": len(raw),
+        "workflow_run": {"id": 123, "repository_id": 12, "head_repository_id": 12,
+                         "head_branch": "main", "head_sha": "a" * 40},
+    }
+    return origin, run, artifact, raw
+
+
+def _mock_authenticated_api(monkeypatch, run, artifact, raw):
+    import hbi.core_t4_receipt as module
+
+    def fetch(endpoint):
+        if endpoint.endswith("/runs/123"):
+            return json.dumps(run).encode()
+        if endpoint.endswith("/runs/123/artifacts?per_page=100"):
+            return json.dumps({"total_count": 1, "artifacts": [artifact]}).encode()
+        if endpoint.endswith("/artifacts/456/zip"):
+            return raw
+        raise AssertionError(endpoint)
+
+    monkeypatch.setattr(module, "_github_bytes", fetch)
+
+
+def test_authenticated_bot_dispatch_replays_origin_but_never_waives_identity(tmp_path, monkeypatch):
+    from hbi.core_t4_receipt import recover_authenticated_collector, verify_live_collector_original
+
+    receipt, _, directory = _capture(tmp_path)
+    locator, run, artifact, raw = _authenticated_zip_fixture(tmp_path, directory)
+    _mock_authenticated_api(monkeypatch, run, artifact, raw)
+    recovered, status = recover_authenticated_collector(locator)
+    assert status == "AUTHENTICATED_ZIP_RECOVERED"
+    evidence, status = verify_live_collector_original(recovered, receipt, directory)
+    assert status == "AUTHENTICATED_COLLECTOR_ORIGIN_VERIFIED"
+    assert evidence.archive_sha256 == digest(raw)
+    assert evidence.starts_sha256 == receipt["sources"]["starts"]["raw_sha256"]
+    result = attest_t4_receipt(
+        receipt, receipt_dir=directory, model_report=None, model_raw=None,
+        collector_archive=evidence, provenance_mode="LIVE",
+    )
+    assert result["collector_origin_verified"] is True
+    assert result["pit_status"] == "PIT_NOT_CERTIFIED"
+    assert "INDEPENDENT_COLLECTOR_ORIGIN_GATE_NOT_WIRED" not in result["blockers"]
+    assert "IDENTITY_CROSS_PROVIDER_NOT_ATTESTED" in result["blockers"]
+    assert "FROZEN_MODEL_REPORT_NOT_AVAILABLE" in result["blockers"]
+
+
+@pytest.mark.parametrize("mutation", ["hash", "actor", "late", "race", "version", "scratch"])
+def test_authenticated_origin_negative_cases(tmp_path, monkeypatch, mutation):
+    from hbi.core_t4_receipt import recover_authenticated_collector, verify_live_collector_original
+
+    receipt, _, directory = _capture(tmp_path)
+    locator, run, artifact, raw = _authenticated_zip_fixture(tmp_path, directory)
+    if mutation == "hash":
+        artifact["digest"] = "sha256:" + "0" * 64
+    elif mutation == "actor":
+        run["actor"] = {"id": 1, "login": "unapproved"}
+    elif mutation == "late":
+        artifact["updated_at"] = T4.isoformat()
+    elif mutation == "race":
+        receipt["race_id"] = RACE + "-other"
+    elif mutation == "version":
+        path = directory / "starts.raw.json"
+        path.write_bytes(path.read_bytes() + b" ")
+        receipt["sources"]["starts"]["raw_sha256"] = digest(path.read_bytes())
+    elif mutation == "scratch":
+        path = directory / "scratched.raw.json"
+        path.write_bytes(json.dumps({"success": True, "result": {"1": [2]}}).encode())
+        receipt["sources"]["scratched"]["raw_sha256"] = digest(path.read_bytes())
+    _mock_authenticated_api(monkeypatch, run, artifact, raw)
+    recovered, _ = recover_authenticated_collector(locator)
+    evidence, _ = verify_live_collector_original(recovered, receipt, directory)
+    assert evidence is None
+
+
+def test_offline_typed_evidence_cannot_grant_live_origin(tmp_path):
+    receipt, _, directory = _capture(tmp_path)
+    root, provenance = _original_collector_fixture(tmp_path, directory)
+    evidence = verify_collector_original(root, provenance, receipt)
+    assert isinstance(evidence, VerifiedCollectorEvidence)
+    result = attest_t4_receipt(
+        receipt, receipt_dir=directory, model_report=None, model_raw=None,
+        collector_archive=evidence, provenance_mode="LIVE",
+    )
+    assert not result["collector_origin_verified"]
+    assert "INDEPENDENT_COLLECTOR_ORIGIN_GATE_NOT_WIRED" in result["blockers"]
