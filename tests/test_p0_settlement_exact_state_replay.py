@@ -8,7 +8,13 @@ SPEC = importlib.util.spec_from_file_location("p0_settlement_exact_state_replay"
 assert SPEC and SPEC.loader
 module = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(module)
-number_set, physical_gate, scratch_set = module.number_set, module.physical_gate, module.scratch_set
+from hbi.settlement_source_review import (  # noqa: E402
+    no_auto_g1_candidate,
+    no_auto_g1_context,
+    number_set,
+    physical_gate,
+    scratch_set,
+)
 
 
 def fixture():
@@ -65,3 +71,21 @@ def test_sparse_and_duplicate_inputs_never_assert_zero_scratches():
     assert scratch_set({"8": []}, 8) == set()
     assert scratch_set({"8": [5, 5]}, 8) is None
     assert number_set([{"startNumber": 2}, {"startNumber": 2}]) is None
+
+
+def test_only_exact_documented_norwegian_auto_marker():
+    row = {"place": 0, "kmTime": "g1 a", "odds": 18}
+    assert no_auto_g1_candidate(row)
+    for marker in ("g1", "g1 ag", "G1 A", "0,0", "19,1", "Str", "g2 a"):
+        assert not no_auto_g1_candidate({**row, "kmTime": marker})
+    for odds in (0, None, True, float("nan"), -1):
+        assert not no_auto_g1_candidate({**row, "odds": odds})
+    assert not no_auto_g1_candidate({**row, "scratched": True})
+    assert not no_auto_g1_candidate({**row, "place": False})
+    data = fixture()
+    ticket = {**data["ticket"], "provider": "rikstoto", "product": "V"}
+    race = {**data["race"], "country": "NO", "discipline": "trot", "start_method": "Auto"}
+    assert no_auto_g1_context(ticket, race)
+    assert not no_auto_g1_context(ticket, {**race, "country": "SE"})
+    assert not no_auto_g1_context(ticket, {**race, "start_method": "Volt"})
+    assert not no_auto_g1_context({**ticket, "race_id": "another"}, race)

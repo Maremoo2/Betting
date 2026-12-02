@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import re
 import tempfile
 import zipfile
@@ -18,7 +17,13 @@ from pathlib import Path
 
 from hbi.nightly import settle_open_shadow_tickets
 from hbi.providers.rikstoto import OriginalBytesFetchResult, RikstotoClient
-from hbi.settlement_source_review import assess_winner_settlement
+from hbi.settlement_source_review import (
+    assess_winner_settlement,
+    no_auto_g1_candidate,
+    no_auto_g1_context,
+    physical_gate,
+    scratch_set,
+)
 from hbi.storage import SQLiteStore
 from hbi.v1_audit import run_v1_audit
 
@@ -54,33 +59,6 @@ def restore(archive, target):
             for chunk in iter(lambda: source.read(1024 * 1024), b""):
                 out.write(chunk)
     need(sha_file(target) == DB_SHA, "ORIGINAL_DB_HASH_MISMATCH")
-
-
-def number_set(rows):
-    if not isinstance(rows, list) or not rows:
-        return None
-    result = set()
-    for row in rows:
-        if not isinstance(row, dict):
-            return None
-        n = row.get("startNumber")
-        if type(n) is not int or n <= 0 or str(n) in result:
-            return None
-        result.add(str(n))
-    return result
-
-
-def scratch_set(body, number):
-    rows = body.get(str(number))
-    if not isinstance(rows, list):
-        return None
-    values = set()
-    for row in rows:
-        n = row.get("startNumber") if isinstance(row, dict) else row
-        if type(n) is not int or n <= 0 or str(n) in values:
-            return None
-        values.add(str(n))
-    return values
 
 
 class ExactSourceClient(RikstotoClient):
@@ -141,64 +119,6 @@ def sources(client, key, number, *, roster):
     for role, path in paths.items():
         bodies[role], receipts[role] = client.receipt(path)
     return bodies, receipts
-
-
-def physical_gate(*, ticket, race, listed, frozen, bodies, cached):
-    """Require conservative field/result binding; never infer missing scratches."""
-    blockers = []
-    key, no = ticket["provider_raceday_key"], race["race_no"]
-    if ticket["race_id"] != f"RIKSTOTO:{key}:{no}" or key[-10:] != race["race_date"]:
-        blockers.append("PHYSICAL_RACE_MISMATCH")
-    if any(bodies.get(k) is None for k in ("complete", "day", "starts", "scratched")):
-        return blockers + ["ORIGINAL_SOURCE_UNAVAILABLE"]
-    rows = bodies["starts"].get(str(no))
-    all_numbers = number_set(rows)
-    if all_numbers is None or all_numbers != set(listed):
-        return blockers + ["ORIGINAL_FIELD_MISMATCH"]
-    if any(
-        row.get("horseName") != listed[str(row["startNumber"])]
-        or type(row.get("isScratched")) is not bool
-        for row in rows
-    ):
-        return blockers + ["ORIGINAL_RUNNER_NAME_OR_SCRATCH_UNVERIFIED"]
-    scratched = {str(row["startNumber"]) for row in rows if row["isScratched"]}
-    explicit = scratch_set(bodies["scratched"], no)
-    if explicit is None or explicit != scratched:
-        blockers.append("SCRATCH_SOURCE_UNKNOWN_OR_CONFLICT")
-    if all_numbers - scratched != frozen:
-        blockers.append("ACTIVE_FIELD_CHANGED_FROM_FREEZE")
-    selection = str(json.loads(ticket["selections_json"])[0])
-    if selection in scratched or selection not in frozen:
-        blockers.append("SELECTED_PARTICIPATION_NOT_VERIFIED")
-    complete = bodies["complete"]
-    result_rows = complete.get("results")
-    numbers = number_set(result_rows)
-    if numbers not in (all_numbers, all_numbers - scratched):
-        blockers.append("COMPLETE_RESULT_FIELD_MISMATCH")
-    if complete.get("isComplete") is not True:
-        blockers.append("OFFICIAL_RESULT_NOT_COMPLETE")
-    winners = [
-        str(row["startNumber"]) for row in (result_rows or [])
-        if isinstance(row, dict) and row.get("place") == 1 and "startNumber" in row
-    ]
-    if len(winners) != 1 or winners[0] != cached:
-        blockers.append("OFFICIAL_WINNER_MISMATCH_OR_AMBIGUOUS")
-    if len(winners) == 1:
-        try:
-            payout = bodies["day"]["finalOdds"]["winOdds"][str(no)]
-            entry = payout[winners[0]]
-            value = entry.get("odds")
-            if (entry.get("payoutStatus") != "Dividends" or isinstance(value, bool)
-                    or not math.isfinite(float(value)) or float(value) <= 0):
-                blockers.append("WINNING_DIVIDEND_UNVERIFIED")
-            price = (payout.get(selection) or {}).get("odds")
-            if price is not None and (
-                isinstance(price, bool) or not math.isfinite(float(price)) or float(price) <= 0
-            ):
-                blockers.append("SELECTED_FINAL_PRICE_INVALID")
-        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
-            blockers.append("WINNING_DIVIDEND_UNVERIFIED")
-    return blockers
 
 
 class FilteredStore(SQLiteStore):
@@ -282,10 +202,17 @@ def run(archive, root):
             ticket=ticket, race=race, listed=runners[rid], frozen=frozen,
             bodies=bodies, cached=cached,
         )
+        code_rows = (bodies.get("complete") or {}).get("results") or []
+        selected_number = str(json.loads(ticket["selections_json"])[0])
+        chosen_code = [r for r in code_rows if str(r.get("startNumber")) == selected_number]
+        g1 = (
+            not gate and no_auto_g1_context(ticket, race)
+            and len(chosen_code) == 1 and no_auto_g1_candidate(chosen_code[0])
+        )
         review = assess_winner_settlement(
             ticket={**ticket, "race_number": race["race_no"]},
             complete=bodies.get("complete"), raceday=bodies.get("day"),
-            cached_winner=cached, source_attested=not gate,
+            cached_winner=cached, source_attested=not gate, reviewed_no_auto_g1=g1,
         )
         # Only physical-source-verified cases are sent to unchanged nightly.
         # An unsupported official result code is then a genuine negative test.
@@ -334,10 +261,20 @@ def run(archive, root):
             "receipts": receipts, "outcome_written": False,
         })
     client.frozen = True
+    baseline_trace = []
+    old = settle_open_shadow_tickets(store, client=client, trace_hook=baseline_trace.append)
+    need(
+        baseline == {r["ticket_id"]: r for r in store.fetch_table("shadow_tickets")},
+        "DEFAULT_NIGHTLY_CONTRACT_CHANGED",
+    )
     trace = []
-    first = settle_open_shadow_tickets(store, client=client, trace_hook=trace.append)
+    first = settle_open_shadow_tickets(
+        store, client=client, trace_hook=trace.append, allow_verified_no_auto_g1=True,
+    )
     middle = {r["ticket_id"]: r for r in store.fetch_table("shadow_tickets")}
-    second = settle_open_shadow_tickets(store, client=client)
+    second = settle_open_shadow_tickets(
+        store, client=client, allow_verified_no_auto_g1=True,
+    )
     final = {r["ticket_id"]: r for r in store.fetch_table("shadow_tickets")}
     need(middle == final, "REPLAY_NOT_IDEMPOTENT")
     need(set(baseline) == set(final), "TICKET_IDENTITY_CHANGED")
@@ -357,14 +294,23 @@ def run(archive, root):
         key = case["ticket_id"]
         case["before_status"] = baseline[key]["status"]
         case["after_status"] = final[key]["status"]
+        case["default_trace"] = [
+            t["decision_reason"] for t in baseline_trace if t["ticket_id"] == key
+        ]
         case["actual_trace"] = [t["decision_reason"] for t in trace if t["ticket_id"] == key]
         case["isolated_settlement_only"] = key in changed
+        if key in changed:
+            case["isolated_result"] = {
+                k: final[key][k] for k in ("gross_return_nok", "net_pnl_nok",
+                                          "closing_price", "clv", "result_json")
+            }
     return {
         "schema": "P0_SETTLEMENT_EXACT_STATE_TEST_V1",
         "original_artifact_id": 15608447460, "zip_sha256": ZIP_SHA, "sqlite_sha256": DB_SHA,
         "audit_before": audit_summary(before), "audit_after": audit_summary(after),
         "cases": cases, "warning_cases": warning_cases,
-        "actual_engine_first": vars(first), "actual_engine_second": vars(second),
+        "default_engine": vars(old), "actual_engine_first": vars(first),
+        "actual_engine_second": vars(second),
         "logical_tables_verified_unchanged": len(immutable),
         "isolated_changed_tickets": len(changed), "idempotent": True,
         "production_written": False, "bet_authority": False,
