@@ -8,7 +8,7 @@ SPEC = importlib.util.spec_from_file_location("p0_settlement_exact_state_replay"
 assert SPEC and SPEC.loader
 module = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(module)
-from hbi.settlement_source_review import (  # noqa: E402
+from hbi.settlement_source_review import (
     no_auto_g1_candidate,
     no_auto_g1_context,
     number_set,
