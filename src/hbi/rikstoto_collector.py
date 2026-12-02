@@ -4,10 +4,13 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from .atg_admission_source import verify_history_original
 from .domain import MarketSnapshot
+from .private_win_archive import _put_once
 from .provider_capability import CONTRACT, capability, resolve_field
 from .providers.atg import AtgClient, AtgFetchResult
 from .providers.letrot import LeTrotClient
@@ -36,11 +39,13 @@ class RikstotoCollector:
         clock=None,
         capability_probe: bool = False,
         letrot_client: LeTrotClient | None = None,
+        atg_original_dir: Path | None = None,
     ):
         self.clock = clock or (lambda: datetime.now(UTC))
         self.capability_probe = capability_probe
         self.letrot_client = letrot_client or LeTrotClient()
         self.last_capability = None
+        self.atg_original_dir = atg_original_dir
         # Per-run hash/timestamp receipts only; never archive private raw bodies.
         self.source_receipts: dict[tuple[str, str], dict[str, object]] = {}
         self.store = store
@@ -60,6 +65,27 @@ class RikstotoCollector:
             "source_status": "HTTP_SUCCESS" if fetch.success else "FETCH_FAILED",
             "original_body_retained": False,
         }
+
+    def _retain_atg(self, race_id: str, role: str, fetch: AtgFetchResult) -> None:
+        root = self.atg_original_dir
+        if root is None:
+            return
+        receipt = self.source_receipts[(race_id, role)]
+        if not fetch.success:
+            return
+        raw = fetch.raw_body
+        stamp = fetch.response_completed_at
+        if (not isinstance(raw, bytes) or stamp is None or stamp.utcoffset() is None
+                or hashlib.sha256(raw).hexdigest() != fetch.response_body_sha256):
+            raise ValueError("ATG_ORIGINAL_RECEIPT_INVALID")
+        root.mkdir(parents=True, exist_ok=True)
+        blob = f"{fetch.response_body_sha256}.raw.json"
+        _put_once(root / blob, raw)
+        archived = dict(receipt, race_id=race_id, role=role, body_file=blob,
+                        http_status=fetch.status_code, original_body_retained=True)
+        encoded = (json.dumps(archived, sort_keys=True) + "\n").encode()
+        _put_once(root / f"{hashlib.sha256(encoded).hexdigest()}.receipt.json", encoded)
+        receipt.update(archived)
 
     def _audit_provider(
         self,
@@ -336,21 +362,27 @@ class RikstotoCollector:
         atg_source: str | None = None
         race_payload = None
         resolved = None
+        game = None
         expected_start = datetime.fromisoformat(str(race["start_time_utc"])) if race else observed_at
         if (race and (self.capability_probe or
                 capability("atg", country, discipline)["status"] == "VERIFIED")):
             try:
-                calendar = self.atg_client.calendar_day(expected_start.astimezone(ZoneInfo("Europe/Stockholm")).date())
+                local_day = expected_start.astimezone(ZoneInfo("Europe/Stockholm")).date()
+                retain = self.atg_original_dir is not None
+                options = {"retain_raw_body": True} if retain else {}
+                calendar = self.atg_client.calendar_day(local_day, **options)
                 self._audit_provider(calendar, self.clock(), provider="atg")
                 self._remember_source(race_id, "ATG_CALENDAR", calendar)
+                self._retain_atg(race_id, "ATG_CALENDAR", calendar)
                 resolved = self.atg_client.resolve_race(
                     calendar, track_name=track, race_number=race_number,
                     expected_start=expected_start, country=country, discipline=discipline,
                 )
                 if resolved is not None:
-                    game = self.atg_client.race_game(resolved.race_id)
+                    game = self.atg_client.race_game(resolved.race_id, **options)
                     self._audit_provider(game, self.clock(), provider="atg")
                     self._remember_source(race_id, "ATG_GAME", game)
+                    self._retain_atg(race_id, "ATG_GAME", game)
                     race_payload = self.atg_client.race_payload(game)
                     atg_source = game.url
             except (TypeError, ValueError, KeyError):
@@ -395,6 +427,28 @@ class RikstotoCollector:
         if french_start:
             cutoffs.append(datetime.fromisoformat(french_start))
         expected_start = min(cutoffs)
+        if self.atg_original_dir is not None:
+            try:
+                if (not scratch_ok or not canonical_schema_ok or not starts_fetch.success
+                        or not matched or game is None or resolved is None
+                        or game.raw_body is None or game.response_completed_at is None
+                        or not self.source_receipts[(race_id, "ATG_GAME")]["original_body_retained"]):
+                    raise ValueError("ATG_ORIGINAL_FULL_FIELD_UNAVAILABLE")
+                facts = verify_history_original(
+                    game.raw_body, uri=game.url, sha256=game.response_body_sha256,
+                    completed_at=game.response_completed_at, cutoff=expected_start - timedelta(minutes=4),
+                    provider_race_id=resolved.race_id,
+                )
+                if set(facts) != {int(selection) for selection in matched}:
+                    raise ValueError("ATG_ORIGINAL_ACTIVE_FIELD_MISMATCH")
+                if any(facts[int(selection)][0] != entry["horse"]["id"]
+                       for selection, entry in matched.items()):
+                    raise ValueError("ATG_ORIGINAL_HORSE_ID_MISMATCH")
+                evidence["atg_original_history"] = {"status": "ATG_LOCAL_VERIFIED",
+                                                    "active_horses": len(facts),
+                                                    "independent_identity_verified": False}
+            except (ValueError, TypeError) as exc:
+                evidence["atg_original_history"] = {"status": "BLOCKED", "reason": str(exc)}
         evidence["race_start_utc"] = expected_start.isoformat()
         evidence["collection_started_at_utc"] = collection_started_at.isoformat()
         evidence["observed_at_utc"] = observed_at.isoformat()

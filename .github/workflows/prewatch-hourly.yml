@@ -105,18 +105,77 @@ jobs:
             --credentials "$CREDS" \
             --worksheet "HBI_EVIDENCE_INBOX"
 
+      - name: Stage authenticated Collector original for research
+        id: collector
+        if: steps.gate.outputs.should_run == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.CLOUD_RUN_COLLECTOR_READ_TOKEN || github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/prewatch-collector"
+          mkdir -p "$source_dir"
+          gh api -X GET repos/Maremoo2/rikstoto-program-collector/actions/workflows/rikstoto-morning.yml/runs \
+            -f branch=main -f status=success -f per_page=30 > "$source_dir/runs.json"
+          read -r run day < <(python - "$source_dir/runs.json" <<'PY'
+          import json
+          import sys
+          from datetime import UTC, datetime
+          from pathlib import Path
+          from zoneinfo import ZoneInfo
+          from hbi.collector_handoff import select_collector_run
+
+          now = datetime.now(UTC)
+          day = now.astimezone(ZoneInfo("Europe/Oslo")).date().isoformat()
+          run = select_collector_run(json.loads(Path(sys.argv[1]).read_bytes())["workflow_runs"], {day}, now)
+          if run is None:
+              raise SystemExit("COLLECTOR_SAME_DAY_ORIGINAL_UNAVAILABLE")
+          print(run["id"], day)
+          PY
+          )
+          gh run download "$run" --repo Maremoo2/rikstoto-program-collector \
+            --name prewatch-bridge-fallback --dir "$source_dir"
+          python - "$source_dir" "$day" <<'PY'
+          import json
+          import os
+          import sys
+          from datetime import UTC, datetime
+          from pathlib import Path
+          from hbi.cloud_run001_archive import audit_release
+          from hbi.scheduled_run import scheduled_collector_scope
+
+          root, day = Path(sys.argv[1]), sys.argv[2]
+          archives = sorted((root / "release-assets").glob(f"rikstoto-{day}-*.zip"))
+          if len(archives) != 1:
+              raise SystemExit("COLLECTOR_SAME_DAY_ARCHIVE_MISSING_OR_AMBIGUOUS")
+          archive = archives[0]
+          checksum = Path(str(archive) + ".sha256")
+          receipt = audit_release(archive, checksum)
+          if receipt["date_oslo"] != day:
+              raise SystemExit("COLLECTOR_ARCHIVE_WRONG_DAY")
+          index = json.loads((root / "prewatch_feed/index.json").read_bytes())
+          scope = scheduled_collector_scope(index, day=day, run_id=receipt["run_id"], now=datetime.now(UTC))
+          with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
+              output.write(f"HBI_COLLECTOR_ARCHIVE_ZIP={archive}\n")
+              output.write(f"HBI_COLLECTOR_ARCHIVE_SHA256={checksum}\n")
+              output.write(f"HBI_COLLECTOR_DATE_OSLO={day}\n")
+              output.write(f"HBI_COLLECTOR_RACE_IDS_JSON={json.dumps(scope)}\n")
+          print("COLLECTOR_ORIGINAL_ARCHIVE_VERIFIED", receipt["archive_sha256"])
+          PY
+
       - name: Run HBI PRE-WATCH
         if: steps.gate.outputs.should_run == 'true'
         env:
           HBI_DB_PATH: data/hbi.sqlite
           HBI_RUN_MODE: ${{ steps.gate.outputs.mode }}
           HBI_RUN_AUDIT_PATH: run-audit.json
-          # Real providers will populate these canonical files in a future provider step.
-          # With no provider configured the run is an audited NOOP rather than fake data.
+          # Preserve the audit but fail the job when no source was staged.
+          HBI_REQUIRE_PROVIDER: "1"
+          HBI_COLLECTOR_MODEL_PREFLIGHT: "1"
         run: python -m hbi.scheduled_run
 
       - name: Optional Google Sheets mirror
-        if: steps.gate.outputs.should_run == 'true'
+        if: steps.gate.outputs.should_run == 'true' && steps.collector.conclusion != 'success'
         env:
           HBI_SPREADSHEET_ID: ${{ secrets.HBI_SPREADSHEET_ID }}
           HBI_GOOGLE_CREDENTIALS_JSON: ${{ secrets.HBI_GOOGLE_CREDENTIALS_JSON }}
