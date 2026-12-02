@@ -1,0 +1,107 @@
+name: PRE-WATCH isolated TEST runtime preflight
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Read-only preflight; no positive write mode"
+        type: choice
+        options: [auth_only, negative_replay, source_preflight]
+        default: auth_only
+      collector_run_id:
+        description: "Today's approved automatic Collector run (source modes only)"
+        type: string
+        required: false
+      approval:
+        description: "Enter TEST_PREFLIGHT_ONLY"
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  test-preflight:
+    if: github.repository_id == '1391118654' && github.actor == 'Maremoo2' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.approval == 'TEST_PREFLIGHT_ONLY'
+    environment: prewatch-isolated-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: prewatch-isolated-test
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install existing Sheets transport
+        run: pip install -e ".[sheets]"
+      - name: Load reviewed Collector modules (source modes)
+        if: inputs.mode != 'auth_only'
+        env:
+          GH_TOKEN: ${{ secrets.PREWATCH_TEST_COLLECTOR_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN"
+          dir="$RUNNER_TEMP/test-collector-code/collector"
+          mkdir -p "$dir"
+          touch "$dir/__init__.py"
+          for module in prewatch_ready prewatch_ledger_reader prewatch_ready_integration prewatch_release_readback prewatch_shadow_mailbox; do
+            gh api "repos/Maremoo2/rikstoto-program-collector/contents/collector/$module.py?ref=9be132da564714e774a55564a47384dd5269186c" --jq '.content' | base64 -d > "$dir/$module.py"
+            test -s "$dir/$module.py"
+          done
+      - name: Verify configured TEST identity and separate reader
+        env:
+          TEST_PROVIDER: ${{ vars.PREWATCH_TEST_WIF_PROVIDER }}
+          TEST_SA: ${{ vars.PREWATCH_TEST_WRITER_SA }}
+          TEST_ID: ${{ secrets.PREWATCH_TEST_SPREADSHEET_ID }}
+          READER_PROVIDER: ${{ vars.PREWATCH_TEST_READER_WIF_PROVIDER }}
+          READER_SA: ${{ vars.PREWATCH_TEST_READER_SA }}
+          READER_ID: ${{ secrets.PREWATCH_LEDGER_SPREADSHEET_ID }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          [[ -n "$TEST_PROVIDER" && -n "$TEST_SA" && -n "$TEST_ID" ]] || { echo TEST_AUTH_CONFIGURATION_MISSING; exit 1; }
+          [[ "$(printf '%s' "$TEST_ID" | sha256sum | cut -d ' ' -f 1)" == 0849e10983b88ad0340e901a374ea9fd7dbcb4b43c74b3c32178724b5290e23d ]] || { echo ISOLATED_DESTINATION_REQUIRED; exit 1; }
+          if [[ "$MODE" == source_preflight ]]; then
+            [[ -n "$READER_PROVIDER" && -n "$READER_SA" && -n "$READER_ID" && "$READER_SA" != "$TEST_SA" && "$READER_ID" != "$TEST_ID" ]] || { echo INDEPENDENT_READ_CONFIGURATION_REQUIRED; exit 1; }
+          fi
+      - name: Authenticate dedicated TEST identity (read-only preflight)
+        id: test_auth
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          workload_identity_provider: ${{ vars.PREWATCH_TEST_WIF_PROVIDER }}
+          service_account: ${{ vars.PREWATCH_TEST_WRITER_SA }}
+          token_format: access_token
+          access_token_lifetime: 300s
+          access_token_scopes: https://www.googleapis.com/auth/spreadsheets.readonly
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Authenticate independent existing Ledger Viewer
+        id: reader_auth
+        if: inputs.mode == 'source_preflight'
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          workload_identity_provider: ${{ vars.PREWATCH_TEST_READER_WIF_PROVIDER }}
+          service_account: ${{ vars.PREWATCH_TEST_READER_SA }}
+          token_format: access_token
+          access_token_lifetime: 300s
+          access_token_scopes: https://www.googleapis.com/auth/spreadsheets.readonly
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Execute existing contracts in TEST preflight only
+        env:
+          MODE: ${{ inputs.mode }}
+          TEST_APPROVAL: ${{ inputs.approval }}
+          COLLECTOR_RUN_ID: ${{ inputs.collector_run_id }}
+          GH_TOKEN: ${{ secrets.PREWATCH_TEST_COLLECTOR_TOKEN }}
+          PREWATCH_TEST_SPREADSHEET_ID: ${{ secrets.PREWATCH_TEST_SPREADSHEET_ID }}
+          PREWATCH_TEST_ACCESS_TOKEN: ${{ steps.test_auth.outputs.access_token }}
+          PREWATCH_LEDGER_SPREADSHEET_ID: ${{ secrets.PREWATCH_LEDGER_SPREADSHEET_ID }}
+          PREWATCH_LEDGER_ACCESS_TOKEN: ${{ steps.reader_auth.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$RUNNER_TEMP/test-collector-code"
+          python -m hbi.phase_a_test_runtime --mode "$MODE"
