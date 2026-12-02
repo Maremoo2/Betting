@@ -524,9 +524,7 @@ def verify_live_collector_original(recovered, receipt: dict, receipt_dir: Path):
     Availability, metadata and exact T4 starts bytes are bound to this race.
     Identity/history/model requirements remain separate PIT blockers.
     """
-    from .collector_handoff import (
-        OriginalArchive, select_collector_run,
-    )
+    from .collector_handoff import OriginalArchive, select_collector_run
 
     if recovered is None:
         return None, "COLLECTOR_AUTHENTICATED_ARCHIVE_UNAVAILABLE"
