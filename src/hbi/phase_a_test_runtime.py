@@ -144,8 +144,9 @@ def gh_bytes(endpoint):
 
 
 def verified_bridge(run_id, root):
-    from .collector_handoff import select_collector_run
     from zoneinfo import ZoneInfo
+
+    from .collector_handoff import select_collector_run
 
     require(re.fullmatch(r"[0-9]{1,20}", run_id or ""), "COLLECTOR_RUN_INVALID")
     base = f"repos/{SOURCE_REPO}/actions"
@@ -301,11 +302,14 @@ def main():
     args = parser.parse_args()
     try:
         print(json.dumps(run(args.mode, os.environ), sort_keys=True))
-    except Exception as exc:
-        # No credentials, private race/ledger data or provider response bodies in logs.
+    except ValueError as exc:
+        # Only expose short validation reason codes, never a provider body.
         reason = str(exc)
         print(reason if re.fullmatch(r"[A-Z0-9_]{3,100}", reason)
               else "TEST_RUNTIME_FAILED_CLOSED")
+        raise SystemExit(1) from None
+    except Exception:  # noqa: BLE001 - terminal credential boundary; redact unexpected errors
+        print("TEST_RUNTIME_FAILED_CLOSED")
         raise SystemExit(1) from None
 
 
