@@ -1,0 +1,42 @@
+name: WP8 exact legacy original replay (NO BET)
+on:
+  pull_request:
+    paths:
+      - 'src/hbi/collector_legacy_recovery.py'
+      - 'scripts/wp8_legacy_original_replay.py'
+      - '.github/workflows/wp8-legacy-original-acceptance.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    if: >-
+      github.event.pull_request.head.repo.full_name == 'Maremoo2/Betting' &&
+      github.event.pull_request.head.ref == 'dev/wp8-original-recovery-20261203' &&
+      github.event.pull_request.user.login == 'Maremoo2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -e '.[dev]'
+      - name: Fetch pinned state and two exact Collector bridge originals
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/Maremoo2/Betting/actions/artifacts/15730567205/zip > "$RUNNER_TEMP/state.zip"
+          gh api repos/Maremoo2/rikstoto-program-collector/actions/artifacts/15706516716/zip > "$RUNNER_TEMP/old.zip"
+          gh api repos/Maremoo2/rikstoto-program-collector/actions/artifacts/15731805454/zip > "$RUNNER_TEMP/new.zip"
+      - name: Replay complete importer on temporary state
+        run: python scripts/wp8_legacy_original_replay.py --state "$RUNNER_TEMP/state.zip" --old "$RUNNER_TEMP/old.zip" --new "$RUNNER_TEMP/new.zip" --output "$RUNNER_TEMP/wp8-legacy-report.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wp8-legacy-readback-${{ github.run_id }}
+          path: ${{ runner.temp }}/wp8-legacy-report.json
+          if-no-files-found: error
+          retention-days: 30
