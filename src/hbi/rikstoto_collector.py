@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from .atg_admission_source import verify_history_original
 from .domain import MarketSnapshot
+from .mvp017_private_original_archive import _guard_sensitive
 from .private_win_archive import _put_once
 from .provider_capability import CONTRACT, capability, resolve_field
 from .providers.atg import AtgClient, AtgFetchResult
@@ -78,6 +79,7 @@ class RikstotoCollector:
         if (not isinstance(raw, bytes) or stamp is None or stamp.utcoffset() is None
                 or hashlib.sha256(raw).hexdigest() != fetch.response_body_sha256):
             raise ValueError("ATG_ORIGINAL_RECEIPT_INVALID")
+        _guard_sensitive(raw)
         root.mkdir(parents=True, exist_ok=True)
         blob = f"{fetch.response_body_sha256}.raw.json"
         _put_once(root / blob, raw)

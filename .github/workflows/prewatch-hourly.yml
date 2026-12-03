@@ -129,6 +129,11 @@ jobs:
           day = now.astimezone(ZoneInfo("Europe/Oslo")).date().isoformat()
           run = select_collector_run(json.loads(Path(sys.argv[1]).read_bytes())["workflow_runs"], {day}, now)
           if run is None:
+              Path("run-audit.json").write_text(json.dumps({
+                  "status": "BLOCKED", "terminal_status": "MISSING_PROVIDER_INPUT",
+                  "reason": "COLLECTOR_SAME_DAY_ORIGINAL_UNAVAILABLE",
+                  "bet_authority": False, "pit_certified": False,
+              }), encoding="utf-8")
               raise SystemExit("COLLECTOR_SAME_DAY_ORIGINAL_UNAVAILABLE")
           print(run["id"], day)
           PY
@@ -142,7 +147,7 @@ jobs:
           from datetime import UTC, datetime
           from pathlib import Path
           from hbi.cloud_run001_archive import audit_release
-          from hbi.scheduled_run import scheduled_collector_scope
+          from hbi.prewatch_terminal import classify_collector_scope
 
           root, day = Path(sys.argv[1]), sys.argv[2]
           archives = sorted((root / "release-assets").glob(f"rikstoto-{day}-*.zip"))
@@ -154,17 +159,33 @@ jobs:
           if receipt["date_oslo"] != day:
               raise SystemExit("COLLECTOR_ARCHIVE_WRONG_DAY")
           index = json.loads((root / "prewatch_feed/index.json").read_bytes())
-          scope = scheduled_collector_scope(index, day=day, run_id=receipt["run_id"], now=datetime.now(UTC))
+          report = classify_collector_scope(index, day=day, run_id=receipt["run_id"], now=datetime.now(UTC))
+          report["archive_sha256"] = receipt["archive_sha256"]
+          scope_file = root / "scope-report.json"
+          scope_file.write_text(json.dumps(report), encoding="utf-8")
+          scope = report["scope"]
+          if not scope:
+              empty_ok = (report["coverage_complete"] and report["terminal_status"] in
+                          {"NO_PLANNED_RACES", "NO_REMAINING_BEFORE_CUTOFF"})
+              Path("run-audit.json").write_text(json.dumps(
+                  dict(report, status="OK" if empty_ok else "BLOCKED")), encoding="utf-8")
+              if not empty_ok:
+                  raise SystemExit(report["reason"])
+              with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                  output.write("terminal_only=true\n")
+              raise SystemExit(0)
           with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
               output.write(f"HBI_COLLECTOR_ARCHIVE_ZIP={archive}\n")
               output.write(f"HBI_COLLECTOR_ARCHIVE_SHA256={checksum}\n")
               output.write(f"HBI_COLLECTOR_DATE_OSLO={day}\n")
               output.write(f"HBI_COLLECTOR_RACE_IDS_JSON={json.dumps(scope)}\n")
+              output.write(f"HBI_COLLECTOR_SCOPE_REPORT={scope_file}\n")
           print("COLLECTOR_ORIGINAL_ARCHIVE_VERIFIED", receipt["archive_sha256"])
           PY
 
       - name: Run HBI PRE-WATCH
-        if: steps.gate.outputs.should_run == 'true'
+        id: prewatch
+        if: steps.gate.outputs.should_run == 'true' && steps.collector.outputs.terminal_only != 'true'
         env:
           HBI_DB_PATH: data/hbi.sqlite
           HBI_RUN_MODE: ${{ steps.gate.outputs.mode }}
@@ -206,6 +227,26 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           compression-level: 9
+
+      - name: Preserve blocked terminal audit
+        if: steps.gate.outputs.should_run == 'true' && failure()
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          audit = Path("run-audit.json")
+          scope = Path(os.environ["RUNNER_TEMP"]) / "prewatch-collector/scope-report.json"
+          if not audit.exists():
+              report = json.loads(scope.read_bytes()) if scope.is_file() else {}
+              for row in report.get("records", []):
+                  if row["terminal_status"] == "SOURCE_READY":
+                      row.update(terminal_status="BLOCKED", reason="COLLECTOR_OR_PREFLIGHT_FAILED")
+              audit.write_text(json.dumps(dict(
+                  report, status="BLOCKED", terminal_status="BLOCKED",
+                  reason="COLLECTOR_OR_PREFLIGHT_FAILED",
+                  bet_authority=False, pit_certified=False)), encoding="utf-8")
+          PY
 
       - name: Upload failure diagnostics
         if: steps.gate.outputs.should_run == 'true' && failure()

@@ -216,14 +216,57 @@ jobs:
 
       - name: Execute research source capture (no model, no bets)
         if: steps.gate.outputs.run == 'true' && steps.gate.outputs.execute == 'true'
+        env:
+          ATG_RETENTION_APPROVAL: ${{ vars.HQ_ATG_ORIGINAL_RETENTION_APPROVAL }}
+          ATG_PRIVATE_ROOT: ${{ vars.HQ_PRIVATE_ARCHIVE_ROOT }}
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        shell: bash
         run: |
+          set -euo pipefail
+          args=()
+          if [[ -n "$ATG_RETENTION_APPROVAL" ]]; then
+            if [[ "$GITHUB_REF" != "refs/heads/main" || "$REPOSITORY_PRIVATE" != "true" ]]; then
+              echo "ATG_RETENTION_PRIVATE_MAIN_REQUIRED"
+              exit 1
+            fi
+            umask 077
+            target="$(python - <<'PY'
+          import os
+          from pathlib import Path
+          from hbi.atg_original_retention import prepare_atg_original_directory
+          print(prepare_atg_original_directory(
+              Path(os.environ["ATG_PRIVATE_ROOT"]), approval=os.environ["ATG_RETENTION_APPROVAL"],
+              run_id=os.environ["GITHUB_RUN_ID"], attempt=os.environ["GITHUB_RUN_ATTEMPT"],
+              workspace=Path(os.environ["GITHUB_WORKSPACE"]),
+              temporary=Path(os.environ["RUNNER_TEMP"])))
+          PY
+            )"
+            args+=(--atg-original-dir "$target")
+          else
+            echo "ATG_ORIGINAL_RETENTION=DISABLED_OWNER_APPROVAL_REQUIRED"
+          fi
           python -m hbi.core_shadow_pilot \
             --db data/core003-pilot.sqlite \
             --out core003-pilot-report.json \
             --horizon-minutes 90 \
             --max-tasks 4 \
             --market-window-minutes 30 \
-            --execute
+            --execute "${args[@]}"
+          if [[ -n "$ATG_RETENTION_APPROVAL" ]]; then
+            python - "$target" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+          from hbi.atg_original_retention import verify_atg_original_directory
+          result = verify_atg_original_directory(Path(sys.argv[1]))
+          result.update(source_run_id=os.environ["GITHUB_RUN_ID"],
+                        source_run_attempt=os.environ["GITHUB_RUN_ATTEMPT"],
+                        source_code_sha=os.environ["GITHUB_SHA"],
+                        approval_id=os.environ["ATG_RETENTION_APPROVAL"])
+          print(json.dumps(result, sort_keys=True))
+          PY
+          fi
 
       - name: Preview without provider calls
         if: steps.gate.outputs.run == 'true' && steps.gate.outputs.execute != 'true'

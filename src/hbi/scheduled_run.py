@@ -3,9 +3,8 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from .cloud_run002_import import import_source
 from .cloud_run003_model import assess_and_run
@@ -13,32 +12,12 @@ from .cloud_run004_enrichment import enrich_imported
 from .json_provider import load_market_snapshots, load_race_cards, load_results
 from .manifest import persist_run_manifest
 from .pipeline import HBIPipeline
+from .prewatch_terminal import finalize_collector_terminals, scheduled_collector_scope as scheduled_collector_scope
 from .storage import SQLiteStore
 
 ROOT = Path(__file__).parents[2]
 DEFAULT_SCHEMA = ROOT / "db" / "schema.sql"
 DEFAULT_MIGRATIONS = ROOT / "db" / "migrations"
-
-
-def scheduled_collector_scope(index: dict, *, day: str, run_id: str, now: datetime) -> list[str]:
-    """Use the bridge index only to narrow the original archive import."""
-    oslo = ZoneInfo("Europe/Oslo")
-    if (now.utcoffset() is None or now.astimezone(oslo).date().isoformat() != day
-            or index["date_oslo"] != day or index["run_id"] != run_id):
-        raise ValueError("COLLECTOR_FEED_DATE_OR_RUN_MISMATCH")
-    observed = datetime.fromisoformat(index["snapshot_observed_utc"])
-    if observed.utcoffset() is None or not timedelta(0) <= now - observed <= timedelta(minutes=30):
-        raise ValueError("COLLECTOR_ARCHIVE_STALE_OR_WRONG_DAY")
-    scope = []
-    for row in index["race_queue"]:
-        if row.get("source_ready_snapshot") is not True:
-            continue
-        start = datetime.fromisoformat(f"{day}T{row['start_local']}").replace(tzinfo=oslo)
-        if now < start - timedelta(minutes=4):
-            scope.append(f"RIKSTOTO:{row['meeting_id']}:{row['race_number']}")
-    if not scope or len(scope) != len(set(scope)):
-        raise ValueError("COLLECTOR_NO_UNAMBIGUOUS_UPCOMING_SOURCE_READY_RACES")
-    return scope
 
 
 @dataclass
@@ -59,6 +38,7 @@ class RunAudit:
     collector_report: dict[str, object] | None = None
     collector_model_report: dict[str, object] | None = None
     collector_enrichment_report: dict[str, object] | None = None
+    collector_terminal_report: dict[str, object] | None = None
 
 
 def _optional_path(name: str) -> Path | None:
@@ -89,6 +69,22 @@ def run_once(*, db_path: str, mode: str) -> RunAudit:
     if collector_source:
         if not Path(archive_env).is_file() or not Path(checksum_env).is_file():
             raise ValueError("COLLECTOR_CONFIGURED_ORIGINAL_SOURCE_MISSING")
+        scope_path = _optional_path("HBI_COLLECTOR_SCOPE_REPORT")
+        scope_report = None
+        if os.environ.get("HBI_COLLECTOR_SCOPE_REPORT"):
+            if scope_path is None:
+                raise ValueError("COLLECTOR_SCOPE_REPORT_MISSING")
+            scope_report = json.loads(scope_path.read_bytes())
+            requested = json.loads(os.environ["HBI_COLLECTOR_RACE_IDS_JSON"])
+            if scope_report["scope"] != requested:
+                raise ValueError("COLLECTOR_TERMINAL_READBACK_SCOPE_MISMATCH")
+            now = datetime.now(UTC)
+            observed = datetime.fromisoformat(scope_report["observed_at_utc"])
+            if observed > now or (now - observed).total_seconds() > 1800:
+                raise ValueError("COLLECTOR_ARCHIVE_STALE_OR_WRONG_DAY")
+            if any(now >= datetime.fromisoformat(row["cutoff_utc"])
+                   for row in scope_report["records"] if row["race_id"] in requested):
+                raise ValueError("COLLECTOR_SELECTED_SCOPE_CUTOFF_PASSED")
         result = import_source(
             store, Path(archive_env), Path(checksum_env),
             date_oslo=os.environ.get("HBI_COLLECTOR_DATE_OSLO") or None,
@@ -110,6 +106,10 @@ def run_once(*, db_path: str, mode: str) -> RunAudit:
             assessment = assess_and_run(store, result["records"])
             audit.model_ready_races = int(assessment["model_input_complete"])
             audit.collector_model_report = assessment
+        if scope_report is not None:
+            audit.collector_terminal_report = finalize_collector_terminals(
+                scope_report, source=result, model=audit.collector_model_report,
+            )
     configured = any((races_path, snapshots_path, results_path)) or collector_source
     if not collector_source and configured:
         audit.provider_status = "CANONICAL_FILES"
