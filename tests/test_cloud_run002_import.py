@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from hbi.cloud_run002_import import SourceRace, persist_source
+from hbi.cloud_run002_import import SourceRace, _race_starts_binding, persist_source
 from hbi.ingestion import RaceCard
 from hbi.storage import SQLiteStore
 
@@ -134,3 +134,140 @@ def test_new_source_cannot_authorize_bet_or_permanent_identity(tmp_path):
     assert result["pit_certified"] is False
     assert result["bet_authorized"] is False
     assert db.fetch_table("shadow_tickets") == []
+
+
+def original_race():
+    item = race()
+    return replace(item, payload={
+        **item.payload, "starts_original_sha256": "c" * 64,
+        "original_field": [{"selection_id": "1", "horse_name": "ORIGINAL HORSE",
+                            "scratched": 0, "horse_id": None,
+                            "horse_identity_status": "UNATTESTED"}],
+    })
+
+
+def reobserve(item, **payload_changes):
+    return replace(item, received_at=item.received_at + timedelta(minutes=1),
+                   payload={**item.payload, "archive_sha256": "b" * 64, **payload_changes})
+
+
+def test_unchanged_original_reobservation_keeps_canonical_and_all_source_versions(tmp_path):
+    db = store(tmp_path)
+    old = original_race()
+    persist_source(db, [old])
+    before = {t: db.fetch_table(t) for t in ("races", "runners", "predictions",
+                                            "shadow_decision_runs", "shadow_tickets")}
+    new = reobserve(old)
+    result = persist_source(db, [new])
+    assert result["source_ready"] == 1
+    assert result["records"][0]["revision_kind"] == "UNCHANGED_ORIGINAL_REOBSERVATION"
+    assert result["pit_certified"] is result["bet_authorized"] is False
+    assert result["model_ready"] == result["bet_ready"] == 0
+    assert persist_source(db, [new]) == result
+    assert before == {t: db.fetch_table(t) for t in before}
+    assert len(db.fetch_table("provider_payloads")) == 2
+    assert persist_source(db, [old])["records"][0]["revision_kind"] == "OLDER_SOURCE_OBSERVATION"
+
+
+@pytest.mark.parametrize("change,reason", [
+    ("scratch", "SCRATCH_REVISION_REQUIRES_ATTESTATION"),
+    ("start", "START_CLOCK_REVISION"),
+    ("identity", "FIELD_IDENTITY_CONFLICT"),
+    ("hash", "ORIGINAL_STARTS_REVISION_REQUIRES_REVIEW"),
+    ("late", "REVISION_AT_OR_AFTER_T4"),
+    ("field", "PRIOR_FIELD_REVISION_UNRESOLVED"),
+])
+def test_revision_remains_blocked_on_identical_retry(tmp_path, change, reason):
+    db = store(tmp_path)
+    old = original_race()
+    persist_source(db, [old])
+    new = reobserve(old)
+    if change == "scratch":
+        new = replace(new, card=RaceCard(race=new.card.race,
+                                       runners=(dict(new.card.runners[0], scratched=1),)))
+    elif change == "start":
+        new = replace(new, card=RaceCard(race=dict(new.card.race,
+                      start_time_utc="2026-11-12T12:20:00+00:00"), runners=new.card.runners))
+    elif change == "identity":
+        new = replace(new, card=RaceCard(race=new.card.race,
+                                       runners=(dict(new.card.runners[0], horse_name="TEST"),)))
+    elif change == "hash":
+        new = reobserve(old, starts_original_sha256="d" * 64)
+    elif change == "late":
+        new = replace(new, received_at=datetime(2026, 11, 12, 11, 16, tzinfo=UTC))
+    elif change == "field":
+        new = reobserve(old, original_field=[])
+    before = {t: db.fetch_table(t) for t in ("races", "runners", "predictions")}
+    result = persist_source(db, [new])
+    assert result["source_ready"] == 0
+    assert result["records"][0]["revision_kind"] == reason
+    assert persist_source(db, [new]) == result
+    assert len(db.fetch_table("provider_payloads")) == 2
+    assert before == {t: db.fetch_table(t) for t in before}
+
+
+def test_same_clock_conflict_rolls_back_entire_batch_and_rejects_retry(tmp_path):
+    db = store(tmp_path)
+    old = original_race()
+    persist_source(db, [old])
+    new = replace(reobserve(old), received_at=old.received_at)
+    tables = ("races", "runners", "provider_payloads", "provider_race_refs", "predictions")
+    before = {t: db.fetch_table(t) for t in tables}
+    for _ in range(2):
+        with pytest.raises(ValueError, match="CONFLICTING_SOURCE_CLOCK"):
+            persist_source(db, [race(2), new])
+        assert before == {t: db.fetch_table(t) for t in tables}
+
+
+def with_binding(item, array):
+    return replace(item, payload={
+        **item.payload,
+        "race_starts_binding": _race_starts_binding(
+            array, race_no=item.race_no, response_sha256=item.payload["starts_original_sha256"]),
+        "race_snapshot": {key: item.card.race[key] for key in (
+            "race_date", "country", "track", "race_no", "start_time_utc",
+            "discipline", "distance_m", "start_method",
+        )},
+    })
+
+
+def test_race_array_equivalence_across_meeting_versions(tmp_path):
+    db = store(tmp_path)
+    array = [{"startNumber": 1, "horseRegistrationNumber": "TEST", "isScratched": False}]
+    old = with_binding(original_race(), array)
+    persist_source(db, [old])
+    new = with_binding(reobserve(old, starts_original_sha256="d" * 64), array)
+    assert persist_source(db, [new])["source_ready"] == 1
+    assert len(db.fetch_table("provider_payloads")) == 2
+    conflict = with_binding(
+        replace(new, received_at=new.received_at + timedelta(minutes=1),
+                payload={**new.payload, "archive_sha256": "e" * 64}),
+        [{**array[0], "horseRegistrationNumber": "CONFLICT"}],
+    )
+    assert persist_source(db, [conflict])["source_ready"] == 0
+    later = replace(conflict, received_at=conflict.received_at + timedelta(minutes=1),
+                    payload={**conflict.payload, "archive_sha256": "f" * 64})
+    assert persist_source(db, [later])["source_ready"] == 0
+
+
+def test_legacy_projection_replay_does_not_rewrite_or_upgrade(tmp_path):
+    db = store(tmp_path)
+    old = original_race()
+    persist_source(db, [old])
+    before = db.fetch_table("provider_payloads")
+    enhanced = with_binding(old, [{"startNumber": 1}])
+    assert persist_source(db, [enhanced])["source_ready"] == 1
+    assert db.fetch_table("provider_payloads") == before
+    newer = with_binding(reobserve(old, starts_original_sha256="d" * 64),
+                         [{"startNumber": 1}])
+    assert persist_source(db, [newer])["source_ready"] == 0
+
+
+def test_invalid_race_binding_blocks_reobservation(tmp_path):
+    db = store(tmp_path)
+    old = with_binding(original_race(), [{"startNumber": 1}])
+    persist_source(db, [old])
+    new = reobserve(old, race_starts_binding={
+        **old.payload["race_starts_binding"], "pointer": "/result/2",
+    })
+    assert persist_source(db, [new])["source_ready"] == 0
