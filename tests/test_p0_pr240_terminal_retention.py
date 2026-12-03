@@ -160,8 +160,8 @@ def test_empty_archive(tmp_path):
 def test_retention_gate(tmp_path, case):
     root = tmp_path / "root"
     root.mkdir(mode=0o700)
-    kwargs = dict(approval="TEST_ONLY", run_id="123", attempt="1",
-                  workspace=tmp_path / "work", temporary=tmp_path / "temp")
+    kwargs = {"approval": "TEST_ONLY", "run_id": "123", "attempt": "1",
+              "workspace": tmp_path / "work", "temporary": tmp_path / "temp"}
     if case == "approval":
         kwargs["approval"] = ""
     elif case == "run":

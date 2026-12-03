@@ -12,12 +12,14 @@ from .cloud_run004_enrichment import enrich_imported
 from .json_provider import load_market_snapshots, load_race_cards, load_results
 from .manifest import persist_run_manifest
 from .pipeline import HBIPipeline
-from .prewatch_terminal import finalize_collector_terminals, scheduled_collector_scope as scheduled_collector_scope
+from .prewatch_terminal import finalize_collector_terminals
+from .prewatch_terminal import scheduled_collector_scope as _scheduled_collector_scope
 from .storage import SQLiteStore
 
 ROOT = Path(__file__).parents[2]
 DEFAULT_SCHEMA = ROOT / "db" / "schema.sql"
 DEFAULT_MIGRATIONS = ROOT / "db" / "migrations"
+scheduled_collector_scope = _scheduled_collector_scope
 
 
 @dataclass
