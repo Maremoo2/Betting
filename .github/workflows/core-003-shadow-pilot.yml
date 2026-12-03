@@ -129,19 +129,28 @@ jobs:
           python - <<'PY'
           import os
           from pathlib import Path
-          from hbi.state_artifact import private_pilot_state, restore_latest_state
+          from hbi.state_artifact import (
+              private_pilot_recovery, private_pilot_state, restore_latest_state,
+          )
           target = Path("data/core003-pilot.sqlite")
           private_root = os.environ.get("HQ_PRIVATE_ARCHIVE_ROOT")
           if private_root:
               if os.environ.get("PRIVATE_REPOSITORY") != "true":
                   raise SystemExit("CORE003_PRIVATE_ARCHIVE_REQUIRES_PRIVATE_REPOSITORY")
               sha = private_pilot_state(Path(private_root), target)
+              recovery_sha = private_pilot_recovery(
+                  Path(private_root), Path("data/dev011-recovery"),
+              )
               import json
               Path("state-handoff").mkdir(exist_ok=True)
               Path("state-handoff/private-restore-receipt.json").write_text(json.dumps({
                   "schema": "PRIVATE_STATE_READBACK_V1", "restored_database_sha256": sha,
+                  "dev011_recovery_archive_sha256": recovery_sha,
                   "source": "AUTHORIZED_PRIVATE_MOUNT", "bet_authority": False}))
               print(f"PILOT_STATE_RESTORE=PRIVATE_ARCHIVE sha256={sha}")
+              print("DEV011_RECOVERY_RESTORE=" + (
+                  f"RESTORED sha256={recovery_sha}" if recovery_sha else "FIRST_RUN"
+              ))
           else:
               options = {}
               source_repository = os.environ["GITHUB_REPOSITORY"]
@@ -183,6 +192,52 @@ jobs:
                   os.replace(restore_target, target)
               print("PILOT_STATE_RESTORE=RESTORED")
           PY
+
+      - name: Resume bounded DEV-011 original recovery
+        id: dev011_recovery
+        if: steps.gate.outputs.run == 'true' && steps.gate.outputs.execute == 'true' && steps.restore.outcome == 'success' && github.ref == 'refs/heads/main' && vars.HQ_PRIVATE_ARCHIVE_ROOT != ''
+        timeout-minutes: 5
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          HQ_PRIVATE_ARCHIVE_ROOT: ${{ vars.HQ_PRIVATE_ARCHIVE_ROOT }}
+        run: |
+          set -euo pipefail
+          recovery_root="data/dev011-recovery"
+          for window in $(seq 1 8); do
+            python -m hbi.dev011_recovery \
+              --root "$recovery_root" --repository "$GITHUB_REPOSITORY" \
+              sync --max-calls 12 --scan-pages 2 \
+              > dev011-recovery-progress.json
+            python - <<'PY'
+          import os
+          from pathlib import Path
+          from hbi.state_artifact import private_pilot_recovery
+          sha = private_pilot_recovery(
+              Path(os.environ["HQ_PRIVATE_ARCHIVE_ROOT"]),
+              Path("data/dev011-recovery"), publish=True,
+          )
+          print(f"DEV011_RECOVERY_CHECKPOINT=VERIFIED sha256={sha}")
+          PY
+          done
+          python -m hbi.dev011_recovery \
+            --root "$recovery_root" --repository "$GITHUB_REPOSITORY" \
+            export --target dev011-recovery-export \
+            > dev011-recovery-export.json
+
+      - name: Publish DEV-011 recovery progress
+        if: always() && steps.dev011_recovery.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev011-incremental-recovery-${{ github.run_id }}
+          path: |
+            dev011-recovery-progress.json
+            dev011-recovery-export.json
+            dev011-recovery-export/manifest.json
+            dev011-recovery-export/scorecard/source-unavailable.json
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Expose blocked state handoff and alert
         if: failure() && steps.restore.outcome == 'failure'

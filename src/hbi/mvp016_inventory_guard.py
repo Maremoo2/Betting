@@ -32,6 +32,8 @@ def inventory_status(doc: dict) -> tuple[bool, str]:
     ]
     if OUTAGE_REASON in reasons:
         return False, OUTAGE_REASON
+    if "persistent_recovery_ready" in doc and doc["persistent_recovery_ready"] is not True:
+        return False, "DEV011_PERSISTENT_RECOVERY_INCOMPLETE"
     if doc.get("github_artifact_inventory_sha256") is None:
         return False, "DEV011_INVENTORY_SHA256_MISSING"
     integrity = doc.get("original_integrity_failures", [])
