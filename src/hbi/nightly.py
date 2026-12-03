@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -11,7 +12,8 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from .benchmark import closing_line_value
-from .providers.rikstoto import RikstotoClient
+from .providers.rikstoto import OriginalBytesFetchResult, RikstotoClient
+from .settlement_source_review import no_auto_g1_candidate, no_auto_g1_context, physical_gate
 from .storage import SQLiteStore
 
 OSLO = ZoneInfo("Europe/Oslo")
@@ -112,12 +114,91 @@ def _confirmed_disqualification(complete: dict, selection: str) -> bool:
         return False
 
 
+def _verified_no_auto_g1(
+    store, api, ticket, race, complete, raceday_result, selection,
+):
+    """Explicit opt-in pilot: recheck the exact source-bound NO auto literal.
+
+    The default nightly contract remains unchanged. DNT's official result
+    labels establish the narrow semantic crosswalk, not a universal codebook.
+    See docs/P0_SETTLEMENT_G1_A.md. Every actual case still needs four fresh
+    originals and the matching frozen field/winner. No caller evidence object.
+    """
+    race = dict(race)
+    rows = complete.get("results")
+    if not isinstance(rows, list) or not no_auto_g1_context(ticket, race):
+        return None
+    chosen = [
+        r for r in rows if isinstance(r, dict) and str(r.get("startNumber")) == selection
+    ]
+    if len(chosen) != 1 or not no_auto_g1_candidate(chosen[0]):
+        return None
+    try:
+        key, no = ticket["provider_raceday_key"], race["race_no"]
+        paths = {
+            "complete": f"/results/raceDays/{key}/{no}/completeresults",
+            "day": f"/results/racedays/{key}/raceresults",
+            "starts": f"/racedays/{key}/starts",
+            "scratched": f"/racedays/{key}/scratched",
+        }
+        bodies, hashes = {}, {}
+        for role, path in paths.items():
+            response = api._fetch(path, retain_raw_body=True)
+            if not (
+                isinstance(response, OriginalBytesFetchResult)
+                and response.success is True and response.status_code == 200
+                and response.url == RikstotoClient.API + path
+                and response.response_completed_at is not None
+                and response.response_completed_at.utcoffset() is not None
+                and response.response_completed_at <= datetime.now(UTC)
+                and hashlib.sha256(response.raw_body).hexdigest() == response.response_body_sha256
+                and json.loads(response.raw_body) == response.payload
+                and isinstance(response.payload, dict)
+                and response.payload.get("success") is True
+                and isinstance(response.payload.get("result"), dict)
+            ):
+                return None
+            bodies[role] = api.result_object(response)
+            hashes[role] = response.response_body_sha256
+        if bodies["complete"] != complete or bodies["day"] != raceday_result:
+            return None
+        rid = ticket["race_id"]
+        with store.connect() as conn:
+            decisions = conn.execute(
+                "SELECT combined_probabilities_json FROM shadow_decision_runs "
+                "WHERE race_id=? AND created_at_utc=? AND product=? "
+                "AND shadow_model_version=? AND ticket_count>0",
+                (rid, ticket["decision_time_utc"], ticket["product"], ticket["model_version"]),
+            ).fetchall()
+            runners = conn.execute(
+                "SELECT selection_id,horse_name FROM runners WHERE race_id=?", (rid,),
+            ).fetchall()
+            outcome = conn.execute(
+                "SELECT winner_selection_id FROM outcomes WHERE race_id=?", (rid,),
+            ).fetchone()
+        if len(decisions) != 1 or outcome is None:
+            return None
+        probabilities = json.loads(decisions[0][0])
+        if not isinstance(probabilities, dict) or not probabilities:
+            return None
+        if physical_gate(
+            ticket=ticket, race=race, listed={str(r[0]): r[1] for r in runners},
+            frozen=set(probabilities), bodies=bodies, cached=str(outcome[0]),
+        ):
+            return None
+        return {"profile": "DNT_NO_AUTO_G1_A_SCOPED_PILOT_V1", "raw_code": "g1 a",
+                "source_sha256": hashes, "explicit_scratch_verified": True}
+    except (ValueError, TypeError, KeyError, AttributeError, OSError, OverflowError):
+        return None
+
+
 def settle_open_shadow_tickets(
     store: SQLiteStore,
     *,
     client: RikstotoClient | None = None,
     settled_at: datetime | None = None,
     trace_hook: Callable[[dict[str, object]], None] | None = None,
+    allow_verified_no_auto_g1: bool = False,
 ) -> SettlementSummary:
     api = client or RikstotoClient()
     now = settled_at or datetime.now(UTC)
@@ -243,14 +324,26 @@ def settle_open_shadow_tickets(
         selection = str(selections[0])
         stake = float(ticket.get("stake_nok") or 0.0)
         product = str(ticket["product"])
+        scoped_g1_evidence = None
 
         if product == "V":
             winners = {number for number, finish in finishes.items() if finish == 1}
             finish = finishes.get(selection)
             if (
+                allow_verified_no_auto_g1 and finish == 0
+                and complete.get("isComplete") is True
+                and not _confirmed_disqualification(complete, selection)
+                and _confirmed_win_dividends(raceday_result, race_number, winners)
+            ):
+                scoped_g1_evidence = _verified_no_auto_g1(
+                    store, api, ticket, race, complete, raceday_result, selection,
+                )
+            if (
                 complete.get("isComplete") is not True
-                or finish is None or (finish <= 0 and not _confirmed_disqualification(
-                    complete, selection))
+                or finish is None or (
+                    finish <= 0 and not _confirmed_disqualification(complete, selection)
+                    and scoped_g1_evidence is None
+                )
                 or not _confirmed_win_dividends(raceday_result, race_number, winners)
             ):
                 pending += 1
@@ -258,7 +351,8 @@ def settle_open_shadow_tickets(
                     emit("OFFICIAL_RESULT_INCOMPLETE")
                 elif finish is None:
                     emit("HORSE_NOT_IN_COMPLETE_RESULT")
-                elif finish <= 0 and not _confirmed_disqualification(complete, selection):
+                elif (finish <= 0 and not _confirmed_disqualification(complete, selection)
+                      and scoped_g1_evidence is None):
                     emit("RESULT_CODE_UNSUPPORTED")
                 else:
                     emit("WINNING_DIVIDEND_MISSING_OR_UNCONFIRMED")
@@ -327,6 +421,8 @@ def settle_open_shadow_tickets(
                 "selection": selection,
                 "product": product,
                 "official_final_odds": close,
+                **({"settlement_code_evidence": scoped_g1_evidence}
+                   if scoped_g1_evidence is not None else {}),
             },
         )
         settled += 1

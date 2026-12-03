@@ -5,6 +5,8 @@ on:
     paths:
       - "scripts/p0_official_settlement_probe.py"
       - "tests/test_p0_official_settlement_probe.py"
+      - "scripts/p0_settlement_exact_state_replay.py"
+      - "tests/test_p0_settlement_exact_state_replay.py"
       - ".github/workflows/p0-official-results-probe.yml"
   workflow_dispatch:
 
@@ -74,5 +76,43 @@ jobs:
         with:
           name: p0-official-source-receipt-${{ github.run_id }}
           path: p0-official-source-receipt.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  exact-state-replay:
+    # Same approved repository only. Pinned historical TEST copy; never publish DB.
+    if: github.repository_id == '1391118654' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install existing research engine and run guard regressions
+        run: |
+          pip install -e ".[dev]"
+          PYTHONPATH=scripts:src pytest -q tests/test_p0_settlement_exact_state_replay.py tests/test_official_settlement.py tests/test_mvp021_exact_original_settlement_boundaries.py
+      - name: Read exact audit-owned original state (no state upload)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/Maremoo2/Betting/actions/artifacts/15608447460/zip" > "$RUNNER_TEMP/settlement-original.zip"
+          printf '%s  %s\n' 6a15d03e285374a010899d2d3b828d63040a528dd7deb69a5e5ea457ea14f5f1 "$RUNNER_TEMP/settlement-original.zip" | sha256sum --check -
+      - name: Official GET and unchanged engine on temporary pinned copy
+        run: |
+          python scripts/p0_settlement_exact_state_replay.py --archive "$RUNNER_TEMP/settlement-original.zip" --output "$RUNNER_TEMP/settlement-replay.json"
+      - name: Upload only derived acceptance receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p0-settlement-exact-state-replay-${{ github.run_id }}
+          path: ${{ runner.temp }}/settlement-replay.json
           if-no-files-found: warn
           retention-days: 30
