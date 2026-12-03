@@ -340,7 +340,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-tasks", type=int, default=4)
     parser.add_argument("--market-window-minutes", type=float, default=30.0)
     parser.add_argument("--execute", action="store_true", help="Fetch real source data, no bets")
+    parser.add_argument("--atg-original-dir", type=Path,
+                        help="Retain exact ATG HTTP bodies and receipts in an isolated local directory")
     args = parser.parse_args(argv)
+    if args.atg_original_dir is not None and not args.execute:
+        parser.error("--atg-original-dir requires --execute")
     path = Path(args.db)
     if not path.is_file():
         parser.error("Pilot SQLite database missing; initialize isolated DB first")
@@ -351,7 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.execute:
         from .rikstoto_collector import RikstotoCollector
 
-        collector = RikstotoCollector(store)
+        collector = RikstotoCollector(store, atg_original_dir=args.atg_original_dir)
     result = run_pilot(
         store=store, collector=collector, now=datetime.now(UTC),
         clock=lambda: datetime.now(UTC), horizon_minutes=args.horizon_minutes,

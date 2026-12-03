@@ -1,3 +1,5 @@
+import hashlib
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -483,3 +485,32 @@ def test_atg_resolves_documented_track_alias_without_relaxing_start_or_status(
     assert client.resolve_race(calendar, **kwargs).race_id == race["id"]
     race["status"] = "results"
     assert client.resolve_race(calendar, **kwargs) is None
+
+
+def test_atg_original_retention_preserves_exact_bytes_and_rejects_mismatch(tmp_path):
+    collector = RikstotoCollector(None, atg_original_dir=tmp_path)
+    uri = f"{AtgClient.GAME_API}/vinnare_2026-09-27_5_4"
+    rid = "RIKSTOTO:BJ_NR_2026-09-27:4"
+    body = b'{ "id": "vinnare_2026-09-27_5_4" }\n'
+    digest = hashlib.sha256(body).hexdigest()
+    completed = datetime(2026, 9, 27, 12, tzinfo=UTC)
+    fetch = AtgFetchResult(uri, json.loads(body), True, 200, 1,
+                           response_body_sha256=digest, response_completed_at=completed,
+                           raw_body=body)
+    for _ in range(2):
+        collector._remember_source(rid, "ATG_GAME", fetch)
+        collector._retain_atg(rid, "ATG_GAME", fetch)
+    assert (tmp_path / f"{digest}.raw.json").read_bytes() == body
+    receipt, = tmp_path.glob("*.receipt.json")
+    assert json.loads(receipt.read_bytes()) == {
+        "race_id": rid, "role": "ATG_GAME", "body_file": f"{digest}.raw.json",
+        "source_uri": uri, "body_sha256": digest, "http_status": 200,
+        "response_completed_at_utc": completed.isoformat(), "source_status": "HTTP_SUCCESS",
+        "original_body_retained": True,
+    }
+    tampered = AtgFetchResult(uri, {}, True, 200, 1, response_body_sha256=digest,
+                              response_completed_at=completed, raw_body=body + b" ")
+    collector._remember_source(rid, "ATG_GAME", tampered)
+    with pytest.raises(ValueError, match="ATG_ORIGINAL_RECEIPT_INVALID"):
+        collector._retain_atg(rid, "ATG_GAME", tampered)
+    assert collector.source_receipts[(rid, "ATG_GAME")]["original_body_retained"] is False
