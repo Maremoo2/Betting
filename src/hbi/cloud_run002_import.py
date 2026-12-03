@@ -39,6 +39,39 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _unique_json_object(pairs):
+    value = {}
+    for key, member in pairs:
+        if key in value:
+            raise ValueError("COLLECTOR_DUPLICATE_JSON_KEY")
+        value[key] = member
+    return value
+
+
+def _race_starts_binding(field, *, race_no: int, response_sha256: str) -> dict:
+    # This is a deterministic digest of the complete parsed race array, not
+    # a claim that its serialized bytes were a separate HTTP response.
+    encoded = json.dumps(field, sort_keys=True, ensure_ascii=False,
+                         separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return {"schema": "COLLECTOR_RACE_STARTS_JSON_V1",
+            "pointer": f"/result/{race_no}", "response_sha256": response_sha256,
+            "race_array_sha256": _sha(encoded)}
+
+
+def _binding_digest(payload, race_no):
+    binding = payload.get("race_starts_binding")
+    if binding is None:
+        return None
+    if (not isinstance(binding, dict)
+            or binding.get("schema") != "COLLECTOR_RACE_STARTS_JSON_V1"
+            or binding.get("pointer") != f"/result/{race_no}"
+            or binding.get("response_sha256") != payload.get("starts_original_sha256")
+            or not isinstance(binding.get("race_array_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", binding["race_array_sha256"])):
+        raise ValueError("COLLECTOR_RACE_STARTS_BINDING_INVALID")
+    return binding["race_array_sha256"]
+
+
 def _when(raw: object) -> datetime:
     if not isinstance(raw, str):
         raise TypeError("COLLECTOR_SOURCE_CLOCK_MISSING")
@@ -118,7 +151,7 @@ def prepare_source(
         received = _when(meeting.get("captured_utc"))
         _, starts_bytes = source.request(mid, "starts", f"RIKSTOTO:{mid}:1", received)
         _, pdf_bytes = source.request(mid, "pdf", f"RIKSTOTO:{mid}:1", received)
-        starts = json.loads(starts_bytes).get("result")
+        starts = json.loads(starts_bytes, object_pairs_hook=_unique_json_object).get("result")
         if not isinstance(starts, dict):
             raise TypeError("COLLECTOR_ORIGINAL_STARTS_INVALID")
         structure_path = f"{source.prefix}meetings/{mid}/structured_program.json"
@@ -203,6 +236,12 @@ def prepare_source(
                 "manifest_sha256": receipt["manifest_sha256"],
                 "release_tag": f"rikstoto-program-{day}-{receipt['run_id']}",
                 "starts_original_sha256": _sha(starts_bytes),
+                "race_starts_binding": _race_starts_binding(
+                    original_field, race_no=n, response_sha256=_sha(starts_bytes)),
+                "race_snapshot": {key: card.race[key] for key in (
+                    "race_date", "country", "track", "race_no", "start_time_utc",
+                    "discipline", "distance_m", "start_method",
+                )},
                 "program_pdf_original_sha256": _sha(pdf_bytes),
                 "structured_program_sha256": _sha(structured_bytes),
                 "source_observed_at_utc": received.isoformat(),
@@ -231,7 +270,7 @@ def prepare_source(
 
 
 def classify_source_revision(db, item, prior):
-    """Only reobserve byte-identical starts against an unchanged canonical field."""
+    """Compare all prior versions; never launder a blocked version through repetition."""
     card = item.card
     race_id = str(card.race["race_id"])
     canonical = db.execute("SELECT * FROM races WHERE race_id=?", (race_id,)).fetchone()
@@ -260,20 +299,29 @@ def classify_source_revision(db, item, prior):
         latest = max(_when(r["observed_at_utc"]) for r in prior)
         if item.received_at < latest:
             return "OLDER_SOURCE_OBSERVATION"
-        latest_rows = [r for r in prior if _when(r["observed_at_utc"]) == latest]
         digest = item.payload.get("starts_original_sha256")
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             return "ORIGINAL_STARTS_HASH_UNAVAILABLE"
-        for row in latest_rows:
+        current_race_digest = _binding_digest(item.payload, item.race_no)
+        for row in prior:
             payload = json.loads(row["payload_json"])
             if payload.get("original_field") != item.payload.get("original_field"):
                 return "PRIOR_FIELD_REVISION_UNRESOLVED"
-            if payload.get("starts_original_sha256") != digest:
+            previous_snapshot = payload.get("race_snapshot")
+            if (previous_snapshot is not None
+                    and previous_snapshot != item.payload.get("race_snapshot")):
+                return "PRIOR_RACE_REVISION_UNRESOLVED"
+            previous_race_digest = _binding_digest(payload, item.race_no)
+            if current_race_digest is not None and previous_race_digest is not None:
+                if current_race_digest != previous_race_digest:
+                    return "ORIGINAL_STARTS_REVISION_REQUIRES_REVIEW"
+            elif payload.get("starts_original_sha256") != digest:
+                # Existing V1 rows do not prove per-race equivalence.
                 return "ORIGINAL_STARTS_REVISION_REQUIRES_REVIEW"
-            if (item.received_at == latest
+            if (item.received_at == _when(row["observed_at_utc"])
                     and payload.get("archive_sha256") != item.payload.get("archive_sha256")):
                 return "CONFLICTING_SOURCE_CLOCK"
-        if not isinstance(item.payload.get("original_field"), list):
+        if not isinstance(item.payload.get("original_field"), list) or not item.payload["original_field"]:
             return "ORIGINAL_FIELD_UNAVAILABLE"
     except (ValueError, TypeError, KeyError):
         return "PRIOR_SOURCE_PROVENANCE_INVALID"
@@ -298,6 +346,29 @@ def persist_source(store: SQLiteStore, races: list[SourceRace]) -> dict[str, obj
             existing = db.execute(
                 "SELECT * FROM provider_payloads WHERE payload_id=?", (payload_id,)
             ).fetchone()
+            same_clock = db.execute(
+                "SELECT * FROM provider_payloads WHERE provider='collector' AND category=? "
+                "AND provider_raceday_key=? AND race_number=? AND product='PROGRAM' "
+                "AND observed_at_utc=?", (CATEGORY, item.meeting_id, item.race_no,
+                                          item.received_at.isoformat()),
+            ).fetchone()
+            if existing is None and same_clock is not None:
+                # Replaying the exact original archive through the enhanced parser
+                # must not rewrite or duplicate its previously stored V1 projection.
+                legacy = {k: v for k, v in item.payload.items()
+                          if k not in {"race_starts_binding", "race_snapshot"}}
+                legacy_text = json.dumps(legacy, sort_keys=True, ensure_ascii=False,
+                                         separators=(",", ":"))
+                if (same_clock["payload_json"] == legacy_text
+                        and same_clock["payload_id"] == _sha(legacy_text.encode("utf-8"))
+                        and same_clock["source_uri"] == item.source_uri):
+                    existing = same_clock
+                    payload_id = same_clock["payload_id"]
+                    values = (payload_id, *values[1:-1], legacy_text)
+                else:
+                    # Preserve the original external archive; UNIQUE forbids this
+                    # second representation. Fail the entire import, never mutate time.
+                    raise ValueError(f"CONFLICTING_SOURCE_CLOCK:{race_id}:{payload_id}")
             prior = db.execute(
                 "SELECT payload_id, observed_at_utc, payload_json FROM provider_payloads "
                 "WHERE provider='collector' AND category=? AND provider_raceday_key=? "
