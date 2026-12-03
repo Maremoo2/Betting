@@ -27,6 +27,7 @@ class RunAudit:
     finished_at: str | None = None
     status: str = "RUNNING"
     provider_status: str = "NO_PROVIDER_CONFIGURED"
+    terminal_status: str = "BLOCKED"
     race_cards: int = 0
     snapshots_seen: int = 0
     snapshots_inserted: int = 0
@@ -76,7 +77,8 @@ def run_once(*, db_path: str, mode: str) -> RunAudit:
                 raise ValueError("COLLECTOR_SCOPE_REPORT_MISSING")
             scope_report = json.loads(scope_path.read_bytes())
             requested = json.loads(os.environ["HBI_COLLECTOR_RACE_IDS_JSON"])
-            if scope_report["scope"] != requested:
+            if (scope_report["scope"] != requested
+                    or scope_report["date_oslo"] != os.environ.get("HBI_COLLECTOR_DATE_OSLO")):
                 raise ValueError("COLLECTOR_TERMINAL_READBACK_SCOPE_MISMATCH")
             now = datetime.now(UTC)
             observed = datetime.fromisoformat(scope_report["observed_at_utc"])
@@ -91,6 +93,8 @@ def run_once(*, db_path: str, mode: str) -> RunAudit:
             race_ids=(json.loads(os.environ["HBI_COLLECTOR_RACE_IDS_JSON"])
                       if "HBI_COLLECTOR_RACE_IDS_JSON" in os.environ else None),
         )
+        if scope_report is not None and scope_report["archive_sha256"] != result["archive_sha256"]:
+            raise ValueError("COLLECTOR_SCOPE_ARCHIVE_HASH_MISMATCH")
         audit.provider_status = "COLLECTOR_VERIFIED_ARCHIVE_RESEARCH_ONLY"
         audit.race_cards = int(result["observed_races"])
         audit.source_ready_races = int(result["source_ready"])
@@ -138,6 +142,16 @@ def run_once(*, db_path: str, mode: str) -> RunAudit:
         audit.results_settled = len(results)
 
     audit.status = "OK" if configured else "NOOP"
+    if audit.collector_terminal_report is not None:
+        audit.terminal_status = str(audit.collector_terminal_report["terminal_status"])
+        if audit.terminal_status == "BLOCKED":
+            audit.status = "BLOCKED"
+    elif not configured:
+        audit.terminal_status = "MISSING_PROVIDER_INPUT"
+    elif collector_source:
+        audit.terminal_status = "SOURCE_READY" if audit.source_ready_races else "BLOCKED"
+    else:
+        audit.terminal_status = "CANONICAL_FILES_PROCESSED"
     finished = datetime.now(UTC)
     audit.finished_at = finished.isoformat()
     persist_run_manifest(
@@ -160,7 +174,7 @@ def main() -> None:
     audit = run_once(db_path=db_path, mode=mode)
     audit_path.write_text(json.dumps(asdict(audit), indent=2), encoding="utf-8")
     print(json.dumps(asdict(audit), indent=2))
-    if os.environ.get("HBI_REQUIRE_PROVIDER") == "1" and audit.status == "NOOP":
+    if os.environ.get("HBI_REQUIRE_PROVIDER") == "1" and audit.status in {"NOOP", "BLOCKED"}:
         raise SystemExit(1)
 
 

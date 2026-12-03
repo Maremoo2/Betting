@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -85,6 +86,13 @@ class RikstotoCollector:
         _put_once(root / blob, raw)
         archived = dict(receipt, race_id=race_id, role=role, body_file=blob,
                         http_status=fetch.status_code, original_body_retained=True)
+        if os.environ.get("ATG_RETENTION_APPROVAL"):
+            archived.update(
+                source_github_run_id=os.environ["GITHUB_RUN_ID"],
+                source_github_run_attempt=os.environ["GITHUB_RUN_ATTEMPT"],
+                source_code_sha=os.environ["GITHUB_SHA"],
+                retention_approval_id=os.environ["ATG_RETENTION_APPROVAL"],
+            )
         encoded = (json.dumps(archived, sort_keys=True) + "\n").encode()
         _put_once(root / f"{hashlib.sha256(encoded).hexdigest()}.receipt.json", encoded)
         receipt.update(archived)
