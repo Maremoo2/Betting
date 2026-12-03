@@ -1,0 +1,71 @@
+name: WP9 isolated operational acceptance (NO BET)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/wp9-isolated-operational-acceptance.yml'
+      - 'scripts/wp9_dev011_acceptance.py'
+      - 'scripts/wp8_bjerke_isolated_replay.py'
+      - 'scripts/wp8_legacy_original_replay.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  checkpoint-replay:
+    if: github.event.pull_request.head.repo.full_name == 'Maremoo2/Betting' && github.event.pull_request.head.ref == 'dev/wp9-isolated-operational-acceptance-20261203' && github.event.pull_request.user.login == 'Maremoo2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -e '.[dev]'
+      - name: Existing bounded recovery with fresh GitHub GETs and temporary archive restore
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/wp9_dev011_acceptance.py --output "$RUNNER_TEMP/dev011-report.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wp9-dev011-receipt-${{ github.run_id }}
+          path: ${{ runner.temp }}/dev011-report.json
+          if-no-files-found: warn
+          retention-days: 30
+  current-state-replay:
+    if: github.event.pull_request.head.repo.full_name == 'Maremoo2/Betting' && github.event.pull_request.head.ref == 'dev/wp9-isolated-operational-acceptance-20261203' && github.event.pull_request.user.login == 'Maremoo2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -e '.[dev]'
+      - name: Download exact ordinary state and pinned originals (read only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/Maremoo2/Betting/actions/runs/47146249905 --jq '.head_branch + " " + .conclusion + " " + .head_sha' | grep -qx 'main success 3731bb22993b9492d46ce89237c2c153e0054e37'
+          gh api repos/Maremoo2/Betting/actions/artifacts/15748355518 --jq '.name + " " + (.expired|tostring) + " " + (.workflow_run.id|tostring)' | grep -qx 'hbi-state false 47146249905'
+          gh api repos/Maremoo2/Betting/actions/artifacts/15748355518/zip > "$RUNNER_TEMP/state.zip"
+          gh api repos/Maremoo2/rikstoto-program-collector/actions/artifacts/15706516716/zip > "$RUNNER_TEMP/old.zip"
+          gh api repos/Maremoo2/rikstoto-program-collector/actions/artifacts/15743224831/zip > "$RUNNER_TEMP/new.zip"
+      - name: Complete import replay on latest pinned ordinary state
+        run: python scripts/wp8_legacy_original_replay.py --state "$RUNNER_TEMP/state.zip" --old "$RUNNER_TEMP/old.zip" --new "$RUNNER_TEMP/new.zip" --output "$RUNNER_TEMP/legacy-report.json"
+      - name: Repeat exact one-ticket replay against same pinned state (official GET only)
+        if: success() || failure()
+        run: python scripts/wp8_bjerke_isolated_replay.py --archive "$RUNNER_TEMP/state.zip" --output "$RUNNER_TEMP/bjerke-report.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wp9-state-receipts-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/legacy-report.json
+            ${{ runner.temp }}/bjerke-report.json
+          if-no-files-found: warn
+          retention-days: 30
