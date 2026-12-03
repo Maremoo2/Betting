@@ -10,8 +10,10 @@ import argparse
 import hashlib
 import json
 import re
+import stat
 from collections import defaultdict
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
 SCHEMA = "DEV011_CUMULATIVE_COVERAGE_MANIFEST_V1"
 KIND = re.compile(r"(bet-mvp-shadow|dev009-outcome-scorecards)-([0-9]+)\Z")
@@ -91,14 +93,54 @@ def plan(pages: list[dict], *, current_run_id: int, inventory_sha: str) -> dict:
     }
 
 
-def finalize(manifest: dict, *, models_root: Path, results_root: Path) -> dict:
+def checked_zip(path: Path, digest: str, *, extracted_root: Path | None = None) -> None:
+    """Check exact original ZIP bytes, safe members and optional extracted readback."""
+    if not SHA256.fullmatch(digest) or path.is_symlink() or sha(path.read_bytes()) != digest:
+        raise ValueError("ORIGINAL_ZIP_SHA256_MISMATCH")
+    with ZipFile(path) as archive:
+        names: set[str] = set()
+        files: set[str] = set()
+        for member in archive.infolist():
+            name = member.filename
+            trimmed = name.rstrip("/")
+            parts = trimmed.split("/")
+            key = trimmed.casefold()
+            if (not trimmed or name.startswith("/") or "\\" in name
+                    or any(p in {"", ".", ".."} or ":" in p or p.endswith((".", " "))
+                           for p in parts)
+                    or key in names or stat.S_ISLNK(member.external_attr >> 16)):
+                raise ValueError("UNSAFE_OR_DUPLICATE_ZIP_MEMBER")
+            names.add(key)
+            if not member.is_dir():
+                files.add(name)
+                if extracted_root is not None:
+                    target = extracted_root.joinpath(*parts)
+                    if (not target.is_file() or target.is_symlink()
+                            or target.read_bytes() != archive.read(member)):
+                        raise ValueError("CACHED_ZIP_EXTRACTED_BYTES_MISMATCH")
+        if archive.testzip() is not None:
+            raise ValueError("ORIGINAL_ZIP_CRC_MISMATCH")
+        if extracted_root is not None:
+            actual = set()
+            for target in extracted_root.rglob("*"):
+                if target.is_symlink():
+                    raise ValueError("CACHED_ZIP_EXTRACTED_SYMLINK")
+                if target.is_file():
+                    actual.add(target.relative_to(extracted_root).as_posix())
+            if actual != files:
+                raise ValueError("CACHED_ZIP_EXTRACTED_MEMBERS_MISMATCH")
+
+
+def finalize(manifest: dict, *, models_root: Path, results_root: Path,
+             verified_cached_archives: dict[int, Path] | None = None) -> dict:
     """Inspect on-disk downloaded original indexes without inventing recovery."""
     if manifest.get("schema") != SCHEMA or manifest.get("bet_authority") is not False:
         raise ValueError("INVENTORY_MANIFEST_INVALID")
     missing = []
     integrity_failures = []
     for entry in manifest["selected_artifacts"]:
-        if entry["expired"]:
+        cached = (verified_cached_archives or {}).get(entry["artifact_id"])
+        if entry["expired"] and cached is None:
             missing.append({
                 "artifact_id": entry["artifact_id"], "source_run_id": entry["source_run_id"],
                 "kind": entry["kind"], "reason": "EXPIRED_ORIGINAL_ARTIFACT",
@@ -109,6 +151,12 @@ def finalize(manifest: dict, *, models_root: Path, results_root: Path) -> dict:
             "cohort-index.json" if entry["kind"] == "model" else "index.json"
         )
         try:
+            if cached is not None:
+                pin = entry.get("archive_digest")
+                if not isinstance(pin, str) or not pin.startswith("sha256:"):
+                    raise ValueError("CACHED_ORIGINAL_PROVIDER_DIGEST_MISSING")
+                checked_zip(cached, pin[7:], extracted_root=path.parent)
+                entry["retained_cache_zip_sha256"] = pin[7:]
             raw = path.read_bytes() if path.is_file() and not path.is_symlink() else b""
             if not raw:
                 diagnostic = path.parent / "source-unavailable.json"
@@ -164,7 +212,7 @@ def finalize(manifest: dict, *, models_root: Path, results_root: Path) -> dict:
                     r.get("status") == "EVALUABLE_RESEARCH_ONLY"
                     for r in doc.get("records", []) if isinstance(r, dict)
                 )
-        except (OSError, ValueError, TypeError) as exc:
+        except (OSError, ValueError, TypeError, BadZipFile, RuntimeError) as exc:
             reason = str(exc)
             if reason not in {"UNINDEXED_LEGACY_MODEL_ORIGINAL", "ORIGINAL_PRODUCER_SOURCE_BLOCKED"}:
                 integrity_failures.append({

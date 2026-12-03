@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -14,7 +15,7 @@ import urllib.request
 import zipfile
 from contextlib import closing
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 API = "https://api.github.com"
 
@@ -452,6 +453,128 @@ def private_pilot_state(root: Path, target: Path, *, publish: bool = False) -> s
         if temporary is not None:
             temporary.unlink(missing_ok=True)
     return checksum
+
+
+def private_pilot_recovery(root: Path, target: Path, *, publish: bool = False) -> str | None:
+    """Atomically persist/restore the DEV-011 checkpoint beside pilot state."""
+    if not root.is_absolute() or not root.is_dir() or root.is_symlink():
+        raise ValueError("CORE003_PRIVATE_ARCHIVE_ROOT_UNAVAILABLE")
+    archive = root / "core003-dev011-recovery.zip"
+    if archive.is_symlink():
+        raise ValueError("CORE003_PRIVATE_RECOVERY_PATH_INVALID")
+    if publish:
+        if not target.is_dir() or target.is_symlink():
+            raise ValueError("CORE003_RECOVERY_CHECKPOINT_UNAVAILABLE")
+        files: dict[str, str] = {}
+        for path in sorted(target.rglob("*")):
+            if path.is_symlink():
+                raise ValueError("CORE003_RECOVERY_CHECKPOINT_SYMLINK")
+            if path.is_file():
+                if path.name.endswith(("-wal", "-shm", "-journal")):
+                    raise ValueError("CORE003_RECOVERY_CHECKPOINT_BUSY")
+                files[path.relative_to(target).as_posix()] = hashlib.sha256(
+                    path.read_bytes()
+                ).hexdigest()
+        if "recovery.sqlite" not in files:
+            raise ValueError("CORE003_RECOVERY_DATABASE_MISSING")
+        _verify_private_recovery_checkpoint(target / "recovery.sqlite")
+        manifest = {
+            "schema": "CORE003_DEV011_RECOVERY_ARCHIVE_V1",
+            "files": files,
+            "bet_authority": False,
+        }
+        manifest_raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=root, delete=False) as staging:
+                temporary = Path(staging.name)
+                with zipfile.ZipFile(staging, "w", compression=zipfile.ZIP_DEFLATED,
+                                     compresslevel=1) as bundle:
+                    for name in sorted(files):
+                        bundle.write(target / name, name)
+                    bundle.writestr("recovery-manifest.json", manifest_raw)
+                staging.flush()
+                os.fsync(staging.fileno())
+            _read_private_pilot_recovery(temporary)
+            checksum = hashlib.sha256(temporary.read_bytes()).hexdigest()
+            os.replace(temporary, archive)
+            temporary = None
+            return checksum
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    if not archive.exists():
+        return None
+    if target.exists() or target.is_symlink():
+        raise ValueError("CORE003_RECOVERY_RESTORE_TARGET_BUSY")
+    checksum, files = _read_private_pilot_recovery(archive)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(dir=target.parent, prefix=".dev011-recovery-"))
+    try:
+        for name, body in files.items():
+            destination = staging.joinpath(*PurePosixPath(name).parts)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with destination.open("xb") as stream:
+                stream.write(body)
+                stream.flush()
+                os.fsync(stream.fileno())
+        _verify_private_recovery_checkpoint(staging / "recovery.sqlite")
+        os.replace(staging, target)
+        return checksum
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+
+
+def _verify_private_recovery_checkpoint(path: Path) -> None:
+    try:
+        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as db:
+            if db.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
+                raise ValueError("CORE003_RECOVERY_DATABASE_INTEGRITY_FAILED")
+            row = db.execute("SELECT body FROM checkpoint WHERE id=1").fetchone()
+            state = json.loads(row[0]) if row else None
+            if not isinstance(state, dict) or state.get("schema") != 1:
+                raise ValueError("CORE003_RECOVERY_CHECKPOINT_INVALID")
+    except sqlite3.DatabaseError as exc:
+        raise ValueError("CORE003_RECOVERY_DATABASE_INTEGRITY_FAILED") from exc
+
+
+def _read_private_pilot_recovery(archive: Path) -> tuple[str, dict[str, bytes]]:
+    raw = archive.read_bytes()
+    files = {}
+    with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
+        names = [entry.filename for entry in bundle.infolist()]
+        if len(set(names)) != len(names) or "recovery-manifest.json" not in names:
+            raise ValueError("CORE003_RECOVERY_ARCHIVE_MEMBERS_INVALID")
+        for entry in bundle.infolist():
+            name = entry.filename
+            path = PurePosixPath(name)
+            if (path.is_absolute() or not path.parts
+                    or any(part in {"", ".", ".."} for part in name.split("/"))
+                    or "\\" in name or ":" in name or entry.is_dir()
+                    or (entry.external_attr >> 16) & 0o170000 == 0o120000
+                    or entry.flag_bits & 0x1):
+                raise ValueError("CORE003_RECOVERY_ARCHIVE_MEMBER_UNSAFE")
+        if bundle.testzip() is not None:
+            raise ValueError("CORE003_RECOVERY_ARCHIVE_CRC_FAILED")
+        manifest = json.loads(bundle.read("recovery-manifest.json"))
+        if (manifest.get("schema") != "CORE003_DEV011_RECOVERY_ARCHIVE_V1"
+                or manifest.get("bet_authority") is not False
+                or not isinstance(manifest.get("files"), dict)):
+            raise ValueError("CORE003_RECOVERY_ARCHIVE_MANIFEST_INVALID")
+        expected = manifest["files"]
+        if set(names) != set(expected) | {"recovery-manifest.json"}:
+            raise ValueError("CORE003_RECOVERY_ARCHIVE_MEMBERS_MISMATCH")
+        for name, digest in expected.items():
+            if (not isinstance(name, str) or not isinstance(digest, str)
+                    or re.fullmatch(r"[0-9a-f]{64}", digest) is None):
+                raise ValueError("CORE003_RECOVERY_ARCHIVE_MANIFEST_INVALID")
+            body = bundle.read(name)
+            if hashlib.sha256(body).hexdigest() != digest:
+                raise ValueError("CORE003_RECOVERY_ARCHIVE_SHA_MISMATCH")
+            files[name] = body
+    return hashlib.sha256(raw).hexdigest(), files
 
 
 def _read_private_pilot_state(archive: Path) -> tuple[str, bytes]:
