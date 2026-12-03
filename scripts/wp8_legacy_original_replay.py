@@ -28,8 +28,8 @@ def bridge(path, digest, root):
                 and name.endswith(".zip")]
         need(len(zips) == 1 and names.count(zips[0] + ".sha256") == 1,
              "LEGACY_BRIDGE_MEMBERS_INVALID")
-        body = root / "original.zip"
-        checksum = root / "original.zip.sha256"
+        body = root / Path(zips[0]).name
+        checksum = body.with_suffix(".zip.sha256")
         body.write_bytes(archive.read(zips[0]))
         checksum.write_bytes(archive.read(zips[0] + ".sha256"))
     return body, checksum
