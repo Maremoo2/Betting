@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from .cloud_run001_archive import audit_release
 from .collector_handoff import OriginalArchive, name_key
+from .collector_legacy_recovery import recover_original_bindings
 from .ingestion import RaceCard
 from .storage import SQLiteStore
 
@@ -328,10 +329,17 @@ def classify_source_revision(db, item, prior):
     return "UNCHANGED_ORIGINAL_REOBSERVATION"
 
 
-def persist_source(store: SQLiteStore, races: list[SourceRace]) -> dict[str, object]:
+def persist_source(
+    store: SQLiteStore, races: list[SourceRace], *,
+    legacy_archives=(), legacy_receipt_root: Path | None = None,
+) -> dict[str, object]:
     """One transaction: original source provenance and canonical race/runner rows."""
     statuses: list[dict[str, object]] = []
+    if bool(legacy_archives) != (legacy_receipt_root is not None):
+        raise ValueError("LEGACY_ORIGINALS_AND_RECEIPT_ROOT_REQUIRED")
     with store.connect() as db:
+        overlay = (recover_original_bindings(db, legacy_archives, legacy_receipt_root)
+                   if legacy_archives else {})
         for item in races:
             card = item.card
             race_id = str(card.race["race_id"])
@@ -384,7 +392,8 @@ def persist_source(store: SQLiteStore, races: list[SourceRace]) -> dict[str, obj
                     f"INSERT INTO provider_payloads ({','.join(fields)}) "
                     f"VALUES ({','.join('?' for _ in fields)})", values,
                 )
-            revision = classify_source_revision(db, item, prior) if prior else "INITIAL_SOURCE"
+            compared = [overlay.get(row["payload_id"], row) for row in prior]
+            revision = classify_source_revision(db, item, compared) if prior else "INITIAL_SOURCE"
             state = ("SOURCE_READY_SNAPSHOT" if revision in
                      {"INITIAL_SOURCE", "UNCHANGED_ORIGINAL_REOBSERVATION"}
                      else "REVISION_REQUIRES_REVIEW")
@@ -474,9 +483,11 @@ def persist_source(store: SQLiteStore, races: list[SourceRace]) -> dict[str, obj
 def import_source(
     store: SQLiteStore, archive: Path, checksum: Path, *, date_oslo: str | None = None,
     race_ids: list[str] | None = None,
+    legacy_archives=(), legacy_receipt_root: Path | None = None,
 ) -> dict[str, object]:
     receipt, races = prepare_source(archive, checksum, date_oslo=date_oslo, race_ids=race_ids)
-    result = persist_source(store, races)
+    result = persist_source(store, races, legacy_archives=legacy_archives,
+                            legacy_receipt_root=legacy_receipt_root)
     result["archive_sha256"] = receipt["archive_sha256"]
     result["manifest_sha256"] = receipt["manifest_sha256"]
     result["collector_status"] = receipt["collector_status"]

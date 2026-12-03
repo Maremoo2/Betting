@@ -1,0 +1,43 @@
+name: WP8 one-ticket isolated acceptance (NO BET)
+on:
+  pull_request:
+    paths:
+      - 'scripts/wp8_bjerke_isolated_replay.py'
+      - '.github/workflows/wp8-isolated-bjerke-replay.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  one-ticket-test:
+    if: >-
+      github.event.pull_request.head.repo.full_name == 'Maremoo2/Betting' &&
+      github.event.pull_request.head.ref == 'dev/wp8-original-recovery-20261203' &&
+      github.event.pull_request.user.login == 'Maremoo2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -e '.[dev]'
+      - name: Download exact immutable state with read-only token
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/Maremoo2/Betting/actions/runs/47122634891 --jq '.head_branch + " " + .conclusion + " " + .head_sha' | grep -qx 'main success 3731bb22993b9492d46ce89237c2c153e0054e37'
+          gh api repos/Maremoo2/Betting/actions/artifacts/15730567205 --jq '.name + " " + (.expired|tostring) + " " + (.workflow_run.id|tostring)' | grep -qx 'hbi-state false 47122634891'
+          gh api repos/Maremoo2/Betting/actions/artifacts/15730567205/zip > "$RUNNER_TEMP/wp8-state.zip"
+          printf '%s  %s\n' d45caa034d919b9c3e34a2b0e1b50fe15533fd55c8b812dbf25ec511d1149959 "$RUNNER_TEMP/wp8-state.zip" | sha256sum -c
+      - name: Isolated Bjerke R8 only (four official GETs)
+        run: python scripts/wp8_bjerke_isolated_replay.py --archive "$RUNNER_TEMP/wp8-state.zip" --output "$RUNNER_TEMP/wp8-bjerke-replay.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wp8-bjerke-isolated-receipt-${{ github.run_id }}
+          path: ${{ runner.temp }}/wp8-bjerke-replay.json
+          if-no-files-found: warn
+          retention-days: 30
