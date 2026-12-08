@@ -128,11 +128,27 @@ def prepare_source(
         normalized_requests.append(view)
     source.manifest = {**source.manifest, "requests": normalized_requests}
     manifest = source.manifest
-    if manifest.get("status") != "CAPTURED_UNVERIFIED":
-        # Unknown new capture contracts must be reviewed, not assumed valid.
+    capture_status = manifest.get("status")
+    reviewed_scope = capture_status == "REVIEW_REQUIRED" and selected is not None
+    if capture_status != "CAPTURED_UNVERIFIED" and not reviewed_scope:
+        # A partial day is never admissible as a complete-day capture.
         raise ValueError("COLLECTOR_UNREVIEWED_CAPTURE_STATUS")
+    excluded_meetings: list[dict[str, object]] = []
+    selected_meetings: set[str] = set()
+    if reviewed_scope:
+        # Collector publishes REVIEW_REQUIRED when day-level coverage or an
+        # unrelated meeting fails QA. Only exact requested physical meetings
+        # may proceed, with additional producer-contract checks below.
+        warnings = manifest.get("warnings")
+        if (manifest.get("completeness_verified") is not False
+                or not isinstance(warnings, list)
+                or any(not isinstance(w, str) or w.startswith("FATAL:") for w in warnings)):
+            raise ValueError("COLLECTOR_REVIEW_CAPTURE_INVALID")
+        selected_meetings = {race_id.rsplit(":", 1)[0].removeprefix("RIKSTOTO:")
+                             for race_id in selected}
     prepared: list[SourceRace] = []
     seen: set[str] = set()
+    seen_meetings: set[str] = set()
     for meeting in manifest["meetings"]:
         if not isinstance(meeting, dict):
             raise TypeError("COLLECTOR_INVALID_MEETING")
@@ -145,16 +161,45 @@ def prepare_source(
         if (not isinstance(mid, str) or not re.fullmatch(r"[A-Z0-9_]+_\d{4}-\d{2}-\d{2}", mid)
                 or mid != listed.get("meeting_id") or meeting.get("source_date") != day):
             raise ValueError("COLLECTOR_MEETING_IDENTITY_MISMATCH")
+        if reviewed_scope:
+            if mid in seen_meetings:
+                raise ValueError("COLLECTOR_DUPLICATE_PHYSICAL_MEETING")
+            seen_meetings.add(mid)
+            if mid not in selected_meetings:
+                excluded_meetings.append({"meeting_id": mid,
+                                          "reason": "OUTSIDE_REVIEW_REQUIRED_IMPORT_SCOPE",
+                                          "source_ready": False, "pit_certified": False})
+                continue
+            calendar = meeting.get("calendar_source")
+            numbers = meeting.get("race_numbers")
+            pdf_numbers = meeting.get("pdf_race_numbers")
+            if (meeting.get("program_pdf") != "PDF_TEXT_OK"
+                    or meeting.get("scratching_status") != "EXPLICIT_FLAGS_OBSERVED"
+                    or not isinstance(numbers, list) or not numbers
+                    or not isinstance(pdf_numbers, list)
+                    or any(type(n) is not int or n <= 0 for n in numbers + pdf_numbers)
+                    or len(set(numbers)) != len(numbers)
+                    or sorted(numbers) != sorted(pdf_numbers)
+                    or not isinstance(calendar, dict)
+                    or (calendar.get("race_numbers") and
+                        sorted(calendar["race_numbers"]) != sorted(numbers))):
+                raise ValueError("COLLECTOR_REVIEW_MEETING_CONTRACT_UNVERIFIED")
         qa = meeting.get("startlist_pdf_audit") or {}
         if (qa.get("status") != "MATCHED_AS_OF_SNAPSHOT" or qa.get("mismatches")
                 or qa.get("race_numbers_match") is not True):
             raise ValueError("COLLECTOR_PDF_STARTLIST_NOT_RECONCILED")
         received = _when(meeting.get("captured_utc"))
-        _, starts_bytes = source.request(mid, "starts", f"RIKSTOTO:{mid}:1", received)
-        _, pdf_bytes = source.request(mid, "pdf", f"RIKSTOTO:{mid}:1", received)
+        starts_receipt, starts_bytes = source.request(mid, "starts", f"RIKSTOTO:{mid}:1", received)
+        pdf_receipt, pdf_bytes = source.request(mid, "pdf", f"RIKSTOTO:{mid}:1", received)
         starts = json.loads(starts_bytes, object_pairs_hook=_unique_json_object).get("result")
         if not isinstance(starts, dict):
             raise TypeError("COLLECTOR_ORIGINAL_STARTS_INVALID")
+        if reviewed_scope and (
+            starts_receipt.get("status") != "JSON_OK"
+            or pdf_receipt.get("status") != "PDF_OK"
+            or set(starts) != {str(n) for n in meeting["race_numbers"]}
+        ):
+            raise ValueError("COLLECTOR_REVIEW_ORIGINALS_UNVERIFIED")
         structure_path = f"{source.prefix}meetings/{mid}/structured_program.json"
         structured_bytes = source.read(structure_path)
         structured = json.loads(structured_bytes)
@@ -184,6 +229,8 @@ def prepare_source(
                 number = entrant.get("startNumber") if isinstance(entrant, dict) else None
                 if type(number) is not int or number <= 0 or str(number) in by_number:
                     raise ValueError("COLLECTOR_ORIGINAL_FIELD_NUMBER_INVALID")
+                if reviewed_scope and type(entrant.get("isScratched")) is not bool:
+                    raise ValueError("COLLECTOR_REVIEW_EXPLICIT_SCRATCH_REQUIRED")
                 by_number[str(number)] = entrant
             runners: list[dict[str, object]] = []
             for parsed in pdf_field:
@@ -267,6 +314,9 @@ def prepare_source(
     if selected is not None:
         receipt["explicit_import_scope"] = sorted(selected)
         receipt["excluded_races"] = excluded
+    if reviewed_scope:
+        receipt["excluded_meetings"] = excluded_meetings
+        receipt["complete_race_coverage_verified"] = False
     return receipt, prepared
 
 
@@ -494,4 +544,7 @@ def import_source(
     if race_ids is not None:
         result["explicit_import_scope"] = receipt["explicit_import_scope"]
         result["excluded_races"] = receipt["excluded_races"]
+    if "excluded_meetings" in receipt:
+        result["excluded_meetings"] = receipt["excluded_meetings"]
+        result["complete_race_coverage_verified"] = False
     return result
