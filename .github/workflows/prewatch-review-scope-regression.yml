@@ -1,0 +1,98 @@
+name: Pre-Watch REVIEW_REQUIRED original regression
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - src/hbi/cloud_run002_import.py
+      - tests/test_collector_explicit_scope.py
+      - .github/workflows/prewatch-review-scope-regression.yml
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  exact-original:
+    if: github.repository == 'Maremoo2/Betting' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/prewatch-reviewed-scope-20261208'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -e '.[dev]'
+      - name: Focused contract tests
+        run: pytest -q tests/test_collector_explicit_scope.py tests/test_cloud_run002_import.py
+      - name: Replay exact Dec 7 public release in disposable database
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/review-scope-original"
+          mkdir -m 700 "$root"
+          name=rikstoto-2026-12-07-20261207T195229564086Z.zip
+          gh run download 47904392482 \
+            --repo Maremoo2/rikstoto-program-collector --name prewatch-bridge-fallback --dir "$root"
+          root="$root/release-assets"
+          printf '%s  %s\n' 498fd7d7dca4c49a7e37af57e8092cbd94f64120ae7137e2b92344c400d3e610 "$root/$name" | sha256sum -c -
+          printf '%s  %s\n' ff2fff74d99ef60bba5caaadbd319ad99ac177f0d27b453c84921cc436c96b4a "$root/$name.sha256" | sha256sum -c -
+          unset GH_TOKEN
+          python - "$root" "$name" <<'PY'
+          import json
+          import sys
+          from datetime import datetime, timedelta
+          from pathlib import Path
+          from hbi.cloud_run001_archive import audit_release
+          from hbi.cloud_run002_import import import_source, prepare_source
+          from hbi.storage import SQLiteStore
+
+          root, name = Path(sys.argv[1]), sys.argv[2]
+          original, checksum = root / name, root / (name + ".sha256")
+          receipt = audit_release(original, checksum)
+          assert receipt["collector_status"] == "REVIEW_REQUIRED"
+          scope = ["RIKSTOTO:BT_NR_2026-12-07:7",
+                   "RIKSTOTO:S2_NR_2026-12-07:9",
+                   "RIKSTOTO:S2_NR_2026-12-07:10"]
+          try:
+              prepare_source(original, checksum)
+          except ValueError as exc:
+              assert str(exc) == "COLLECTOR_UNREVIEWED_CAPTURE_STATUS"
+          else:
+              raise AssertionError("unscoped review archive unexpectedly accepted")
+          # Historical replay of exact failed scope, not a new prospective freeze.
+          _, races = prepare_source(original, checksum, date_oslo="2026-12-07", race_ids=scope)
+          asof = datetime.fromisoformat("2026-12-07T20:03:47+00:00")
+          assert len(races) == len(scope)
+          assert {r.payload["race_id"] for r in races} == set(scope)
+          for race in races:
+              assert race.received_at <= asof
+              assert asof < datetime.fromisoformat(race.card.race["start_time_utc"]) - timedelta(minutes=4)
+          db = SQLiteStore(root / "isolated.sqlite")
+          db.initialize(Path("db/schema.sql"))
+          db.apply_migrations(Path("db/migrations"))
+          result = import_source(db, original, checksum, date_oslo="2026-12-07", race_ids=scope)
+          assert result["source_ready"] == len(scope)
+          assert result["observed_runners"] == 34
+          assert result["model_ready"] == result["bet_ready"] == 0
+          assert not result["pit_certified"] and not result["bet_authorized"]
+          assert not result["complete_race_coverage_verified"]
+          tables = ("races", "runners", "provider_payloads", "predictions", "shadow_tickets")
+          before = {t: db.fetch_table(t) for t in tables}
+          assert import_source(db, original, checksum, date_oslo="2026-12-07", race_ids=scope) == result
+          assert before == {t: db.fetch_table(t) for t in tables}
+          assert len(before["races"]) == len(scope)
+          assert not before["predictions"] and not before["shadow_tickets"]
+          print(json.dumps({"archive_sha256": receipt["archive_sha256"],
+                            "manifest_sha256": receipt["manifest_sha256"],
+                            "replay_kind": "RETROSPECTIVE_SOFTWARE_TEST",
+                            "scope": scope, "source_ready": result["source_ready"],
+                            "observed_runners": result["observed_runners"],
+                            "excluded_meetings": result["excluded_meetings"],
+                            "full_day_coverage": False, "model_ready": 0,
+                            "pit_certified": False, "bet_authority": False,
+                            "idempotent": True}, sort_keys=True))
+          PY
