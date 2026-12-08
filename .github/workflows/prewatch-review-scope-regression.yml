@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   exact-original:
@@ -34,9 +35,9 @@ jobs:
           root="$RUNNER_TEMP/review-scope-original"
           mkdir -m 700 "$root"
           name=rikstoto-2026-12-07-20261207T195229564086Z.zip
-          gh release download rikstoto-program-2026-12-07-20261207T195229564086Z \
-            --repo Maremoo2/rikstoto-program-collector --dir "$root" \
-            --pattern "$name" --pattern "$name.sha256"
+          gh run download 47904392482 \
+            --repo Maremoo2/rikstoto-program-collector --name prewatch-bridge-fallback --dir "$root"
+          root="$root/release-assets"
           printf '%s  %s\n' 498fd7d7dca4c49a7e37af57e8092cbd94f64120ae7137e2b92344c400d3e610 "$root/$name" | sha256sum -c -
           printf '%s  %s\n' ff2fff74d99ef60bba5caaadbd319ad99ac177f0d27b453c84921cc436c96b4a "$root/$name.sha256" | sha256sum -c -
           unset GH_TOKEN
@@ -75,6 +76,7 @@ jobs:
           db.apply_migrations(Path("db/migrations"))
           result = import_source(db, original, checksum, date_oslo="2026-12-07", race_ids=scope)
           assert result["source_ready"] == len(scope)
+          assert result["observed_runners"] == 34
           assert result["model_ready"] == result["bet_ready"] == 0
           assert not result["pit_certified"] and not result["bet_authorized"]
           assert not result["complete_race_coverage_verified"]

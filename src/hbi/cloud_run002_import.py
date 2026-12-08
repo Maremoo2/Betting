@@ -134,18 +134,15 @@ def prepare_source(
         # A partial day is never admissible as a complete-day capture.
         raise ValueError("COLLECTOR_UNREVIEWED_CAPTURE_STATUS")
     excluded_meetings: list[dict[str, object]] = []
-    selected_meetings: set[str] = set()
     if reviewed_scope:
         # Collector publishes REVIEW_REQUIRED when day-level coverage or an
-        # unrelated meeting fails QA. Only exact requested physical meetings
-        # may proceed, with additional producer-contract checks below.
+        # unrelated meeting fails QA. Keep full validation of ALL physical
+        # NO/SE trot meetings, even those outside the explicit race scope.
         warnings = manifest.get("warnings")
         if (manifest.get("completeness_verified") is not False
                 or not isinstance(warnings, list)
                 or any(not isinstance(w, str) or w.startswith("FATAL:") for w in warnings)):
             raise ValueError("COLLECTOR_REVIEW_CAPTURE_INVALID")
-        selected_meetings = {race_id.rsplit(":", 1)[0].removeprefix("RIKSTOTO:")
-                             for race_id in selected}
     prepared: list[SourceRace] = []
     seen: set[str] = set()
     seen_meetings: set[str] = set()
@@ -153,9 +150,12 @@ def prepare_source(
         if not isinstance(meeting, dict):
             raise TypeError("COLLECTOR_INVALID_MEETING")
         listed = meeting.get("listing_source") or {}
-        if listed.get("country") not in COUNTRIES or listed.get("sport_type") != "T":
-            continue
-        if meeting.get("is_multi_track_product") is not False:
+        if (listed.get("country") not in COUNTRIES or listed.get("sport_type") != "T"
+                or meeting.get("is_multi_track_product") is not False):
+            if reviewed_scope:
+                excluded_meetings.append({"meeting_id": meeting.get("meeting_id"),
+                                          "reason": "OUTSIDE_NO_SE_PHYSICAL_SCOPE",
+                                          "source_ready": False, "pit_certified": False})
             continue
         mid = meeting.get("meeting_id")
         if (not isinstance(mid, str) or not re.fullmatch(r"[A-Z0-9_]+_\d{4}-\d{2}-\d{2}", mid)
@@ -165,11 +165,6 @@ def prepare_source(
             if mid in seen_meetings:
                 raise ValueError("COLLECTOR_DUPLICATE_PHYSICAL_MEETING")
             seen_meetings.add(mid)
-            if mid not in selected_meetings:
-                excluded_meetings.append({"meeting_id": mid,
-                                          "reason": "OUTSIDE_REVIEW_REQUIRED_IMPORT_SCOPE",
-                                          "source_ready": False, "pit_certified": False})
-                continue
             calendar = meeting.get("calendar_source")
             numbers = meeting.get("race_numbers")
             pdf_numbers = meeting.get("pdf_race_numbers")

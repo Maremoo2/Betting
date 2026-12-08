@@ -107,7 +107,7 @@ def review_archive(archive, monkeypatch):
     other = deepcopy(meeting)
     other_id = "BJ_NR_2026-11-22"
     other.update(meeting_id=other_id, startlist_pdf_audit={"status": "REVIEW_REQUIRED"})
-    other["listing_source"]["meeting_id"] = other_id
+    other["listing_source"].update(meeting_id=other_id, country="DE")
     manifest = {"status": "REVIEW_REQUIRED", "completeness_verified": False,
                 "warnings": [], "meetings": [meeting, other]}
     parent = importer.OriginalArchive
@@ -136,7 +136,7 @@ def test_review_required_exact_scope_never_claims_day_coverage(review_archive):
     assert receipt["complete_race_coverage_verified"] is False
     assert receipt["excluded_meetings"] == [{
         "meeting_id": "BJ_NR_2026-11-22",
-        "reason": "OUTSIDE_REVIEW_REQUIRED_IMPORT_SCOPE",
+        "reason": "OUTSIDE_NO_SE_PHYSICAL_SCOPE",
         "source_ready": False, "pit_certified": False,
     }]
     assert receipt["excluded_races"][0]["race_id"] == R1
@@ -199,4 +199,10 @@ def test_review_required_does_not_admit_missing_or_late_scope(review_archive):
 def test_review_required_duplicate_meeting_rejected(review_archive):
     review_archive[3]["meetings"].append(deepcopy(review_archive[2]))
     with pytest.raises(ValueError, match="DUPLICATE_PHYSICAL_MEETING"):
+        prepare([R2])
+
+
+def test_review_required_still_rejects_unselected_no_se_meeting_qa(review_archive):
+    review_archive[3]["meetings"][1]["listing_source"]["country"] = "NO"
+    with pytest.raises(ValueError, match="PDF_STARTLIST_NOT_RECONCILED"):
         prepare([R2])
