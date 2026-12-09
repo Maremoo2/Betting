@@ -1,0 +1,1292 @@
+{
+  "race_id": "RIKSTOTO:BJ_NR_2026-12-08:6",
+  "collector": {
+    "run_id": "20261208T155321519181Z",
+    "archive_sha256": "6ed6e020122354315c2dace85661ab407eb720d46d2c06a9619c23c96af32dcc",
+    "manifest_sha256": "be7dff281e09b2d1edbe74d36ef8f9bb7cf4acf316c4c758897b22259ad6932b",
+    "starts_original_sha256": "8b067ccc5c001f1509010972f3c64829d12754f79f2bf7fac2174a370d388fb8",
+    "program_pdf_original_sha256": "069c733c3284bb8c01b159dc15f738fb8010bd19a135efe6d2768fb322024e57",
+    "structured_program_sha256": "12c239ad94323298eb14956446b76ddff27f405b0056b4137ca4e866ba33cbb6",
+    "observed_at_utc": "2026-12-08T15:53:52.672744+00:00",
+    "source_uri": "https://www.rikstoto.no/api/programdownload/ProgramPdf/Utvidet/BJ_NR_2026-12-08",
+    "status": "VERIFIED_AS_OF_SOURCE_CAPTURE",
+    "day_denominator_independently_verified": false,
+    "official_driver_changes_verified_by_this_stage": false
+  },
+  "authority": "retrospective_source_review_only",
+  "runners": [
+    {
+      "horse": "Annelin S.K.",
+      "registration": "578001020210400",
+      "profile": {
+        "url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020210400",
+        "final_url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020210400",
+        "status": 200,
+        "observed_at": "2026-12-09T08:29:05.559127+00:00",
+        "sha256": "6668d9176511240b7af56c68aac84e4d84c7c104d749957a552ef566044b9434",
+        "bytes": 105991
+      },
+      "excluded_scratches": [],
+      "starts": [
+        {
+          "date": "2026-11-12",
+          "track_code": "ST",
+          "race_number": 7,
+          "collector_row_sha256": "da7ca77342cb224b28fea50b27e4e0c6504c18132491e4ea6909a7896b420175",
+          "historical_program_number": 2,
+          "distance_m": 2140,
+          "profile_placing": "0",
+          "profile_km_time": "28,8a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/sorlandets-travpark/results/2026-11-12#race-7",
+          "placing": "0",
+          "profile_row_sha256": "b1c3ae92bb833c1f81aa80862f8c77fd0c68eb4c64bfbf48be8ceec06ce81775",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:26.367877+00:00",
+            "sha256": "025d081e4945575010188fe0adbdfa023ee9b25c344fc2453bd202ebc028d267"
+          }
+        },
+        {
+          "date": "2026-10-02",
+          "track_code": "M",
+          "race_number": 3,
+          "collector_row_sha256": "b48d446f9804458e4382c30793b64490d8d527b24615d072a6ca9c17ed8d7178",
+          "historical_program_number": 3,
+          "distance_m": 1640,
+          "profile_placing": "4",
+          "profile_km_time": "29,8a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/momarken-travbane/results/2026-10-02#race-3",
+          "placing": "4",
+          "profile_row_sha256": "a69ac6c800f52d85c0017e05a2d04ceee6b425da8ce5f7108623326260298bc3",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:25.735425+00:00",
+            "sha256": "b16a417ea6f1a705fae2a5cb16c58f74436a496dedeae81194bda7cf19a76778"
+          }
+        },
+        {
+          "date": "2026-09-12",
+          "track_code": "B",
+          "race_number": 5,
+          "collector_row_sha256": "769be514c7bd5d628deaee59147ed56cca802f349d9d0dca53bc6f5a8e8258d0",
+          "historical_program_number": 1,
+          "distance_m": 2140,
+          "profile_placing": "6",
+          "profile_km_time": "29,9",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/bjerke-travbane/results/2026-09-12#race-5",
+          "placing": "6",
+          "profile_row_sha256": "b7288ccec99426bbb5866a306ba3ccf5fce36e60bc53e6603b85bc47ae60a09b",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:23.769832+00:00",
+            "sha256": "5529b4e09825d92432f2bd2a56dd27663cd0f82edc78d611998f7e1b347b113d"
+          }
+        },
+        {
+          "date": "2026-08-22",
+          "track_code": "J",
+          "race_number": 3,
+          "collector_row_sha256": "1bfe528ddae66572e5bb4dc2f2f24cfcc272b6a093959de149595befe4e66ca8",
+          "historical_program_number": 10,
+          "distance_m": 2100,
+          "profile_placing": "3",
+          "profile_km_time": "29,2",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/jarlsberg-travbane/results/2026-08-22#race-3",
+          "placing": "3",
+          "profile_row_sha256": "f633d46a564f6cb7f2289bdda31d54526f3e9c797221ccc24e715603bcdb39a4",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:23.681833+00:00",
+            "sha256": "429f1dba3522df5c309081d57da23372b7898c416401e6ad9b3be9dfbe92ca36"
+          }
+        },
+        {
+          "date": "2026-08-15",
+          "track_code": "OA",
+          "race_number": 4,
+          "collector_row_sha256": "84b98b3577ec10df1055482b07d0bdc0fe4f21e464aff7922b9d5141b41b65f6",
+          "historical_program_number": 1,
+          "distance_m": 2300,
+          "profile_placing": "4",
+          "profile_km_time": "29,9",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/varig-orkla-arena/results/2026-08-15#race-4",
+          "placing": "4",
+          "profile_row_sha256": "db02fcbd43a2c2005e24011538d8cc67a72dc1add052c3220ad66fdd5b947ad3",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:24.358964+00:00",
+            "sha256": "e2ec39d34c36d1e1ac5acca5e7fe00fff5729b450e7745a70feafed0dcf56358"
+          }
+        }
+      ]
+    },
+    {
+      "horse": "Brenne Bernadotte",
+      "registration": "578001020230195",
+      "profile": {
+        "url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020230195",
+        "final_url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020230195",
+        "status": 200,
+        "observed_at": "2026-12-09T08:29:06.137237+00:00",
+        "sha256": "6feddaa989e6658e552a0ba6e8edbc934b0087bda4a6c60c083e21c2d76b6b66",
+        "bytes": 96102
+      },
+      "excluded_scratches": [],
+      "starts": [
+        {
+          "date": "2026-11-27",
+          "track_code": "J",
+          "race_number": 4,
+          "collector_row_sha256": "c95e300c42ce9d1f5726546cc10a4b0773b8845c66ede1db90de62cd8d52ff8c",
+          "historical_program_number": 8,
+          "distance_m": 2100,
+          "profile_placing": "1",
+          "profile_km_time": "28,1a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/jarlsberg-travbane/results/2026-11-27#race-4",
+          "placing": "1",
+          "profile_row_sha256": "781012fdd76d7fbe258e292c60fdde26c3955671f20266bf13149320acc91400",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:31.000771+00:00",
+            "sha256": "846e08f534dd816917b3008cc8c7a24aa545c4dd6eb3f2aa7d843860df7664cf"
+          }
+        },
+        {
+          "date": "2026-10-08",
+          "track_code": "ST",
+          "race_number": 3,
+          "collector_row_sha256": "d6529fb826829094753bfd9c0f5e6191dbcc17ac5d478fdbb752d8d97bb862a4",
+          "historical_program_number": 11,
+          "distance_m": 2180,
+          "profile_placing": "0",
+          "profile_km_time": "30,8 g",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/sorlandets-travpark/results/2026-10-08#race-3",
+          "placing": "0",
+          "profile_row_sha256": "8416ad1164d0bb1c46a0cb3d2037a55468cb6d6158348b4d36cdf874ecd4feee",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:28.759500+00:00",
+            "sha256": "f624c6fa03b9a7365419e9daa3533ce06d401a60304109e202ae82a2035784d7"
+          }
+        },
+        {
+          "date": "2026-08-28",
+          "track_code": "B",
+          "race_number": 1,
+          "collector_row_sha256": "3fab2a2fae334339f89ca0d006a5d1af50851a0451443ab9e23f47b8e416598b",
+          "historical_program_number": 5,
+          "distance_m": 2100,
+          "profile_placing": "-",
+          "profile_km_time": "dg",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/bjerke-travbane/results/2026-08-28#race-1",
+          "placing": "Disk. galopp",
+          "profile_row_sha256": "ca05e4b04a0b745f7e88e39e0426b2a4dacf7618afabf1fc77d9009d12407d51",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:28.855496+00:00",
+            "sha256": "944599ac51a31c348c5e94b596f7f7cfe10961fdfb376c6edea4fb4b79ddf399"
+          }
+        },
+        {
+          "date": "2026-08-04",
+          "track_code": "BI",
+          "race_number": 3,
+          "collector_row_sha256": "00ac8051b80e7c21bcd01d86f9c3f281c73aa2dfcacab242a504baf86437b320",
+          "historical_program_number": 3,
+          "distance_m": 2100,
+          "profile_placing": "1",
+          "profile_km_time": "28,3a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/biri-travbane/results/2026-08-04#race-3",
+          "placing": "1",
+          "profile_row_sha256": "f7413fba24b1e0c7fb813227b0a209fbda98638613d9b26138e85a479bb29418",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:28.109493+00:00",
+            "sha256": "1e58639774fca88ddd6e9c53c159f1b48748db8befa8f6df48827dda9a2d6ce6"
+          }
+        },
+        {
+          "date": "2026-07-06",
+          "track_code": "M",
+          "race_number": 8,
+          "collector_row_sha256": "31275afccb15e93a53029ce0ef66111c020a4a38a56c5d308d2d131c215fcb4c",
+          "historical_program_number": 4,
+          "distance_m": 2160,
+          "profile_placing": "1",
+          "profile_km_time": "29,6",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/momarken-travbane/results/2026-07-06#race-8",
+          "placing": "1",
+          "profile_row_sha256": "99f58dfcfe8fc2927d0a57330236f65aa6e5a5e576f0819a08b21724569eead9",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:26.801508+00:00",
+            "sha256": "c143185185cd703193f93401839027311a180c743b21888b5ebc7cf8d59d28bf"
+          }
+        }
+      ]
+    },
+    {
+      "horse": "Voje Ina",
+      "registration": "578001020210234",
+      "profile": {
+        "url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020210234",
+        "final_url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020210234",
+        "status": 200,
+        "observed_at": "2026-12-09T08:29:06.748086+00:00",
+        "sha256": "b45cfea3ec2b0bdb229b83435cdcb6b20c7536b6fd3d1eab749cad4ed40a61f9",
+        "bytes": 146901
+      },
+      "excluded_scratches": [
+        {
+          "date": "2026-04-30",
+          "url": "https://www.travsport.no/travbaner/momarken-travbane/results/2026-04-30#race-4",
+          "status": "Strøket",
+          "sha256": "cc1263203b4a86d5898961b69ec3eb7dc600f520813c57f6665e5f9bd143626b"
+        }
+      ],
+      "starts": [
+        {
+          "date": "2026-11-28",
+          "track_code": "BI",
+          "race_number": 6,
+          "collector_row_sha256": "08a47932036900fbd760a1f0afd49546479070533241262e4987787385d3b3c3",
+          "historical_program_number": 10,
+          "distance_m": 2100,
+          "profile_placing": "-",
+          "profile_km_time": "dg",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/biri-travbane/results/2026-11-28#race-6",
+          "placing": "Disk. galopp",
+          "profile_row_sha256": "7698a665d980b2da61d75ae0e04f7e8959a472e4d249f3b86af90dedeb3b908d",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:33.450947+00:00",
+            "sha256": "cc51eb41ba17a7fe52eaf715a2613307095e33a8b7ca82a8f4889a1f5a73527b"
+          }
+        },
+        {
+          "date": "2026-04-21",
+          "track_code": "B",
+          "race_number": 8,
+          "collector_row_sha256": "4bfe88103807a391f8f41ff37385442c15fbe4f485da5f8221180f425301e60e",
+          "historical_program_number": 8,
+          "distance_m": 2160,
+          "profile_placing": "-",
+          "profile_km_time": "dg",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/bjerke-travbane/results/2026-04-21#race-8",
+          "placing": "Disk. galopp",
+          "profile_row_sha256": "c4e82798ecb427305cf2f9b68489e0298eaca226a3395b0cb004706aaf403ce6",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:32.971005+00:00",
+            "sha256": "d63bdf33641d6ca68033ac40c270d7769f8bb208deb1666b704158fe999df193"
+          }
+        },
+        {
+          "date": "2026-04-10",
+          "track_code": "BI",
+          "race_number": 7,
+          "collector_row_sha256": "45c45bfa83b403f8bf33325a6973b30e6e5536dd3f26a01ae75d97e3b4dc0335",
+          "historical_program_number": 5,
+          "distance_m": 2100,
+          "profile_placing": "3",
+          "profile_km_time": "29,0 g",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/biri-travbane/results/2026-04-10#race-7",
+          "placing": "3",
+          "profile_row_sha256": "f9b72196ee5de6b5164dac3bd14729ddf99abf11e6ca88dc377dde37a06da264",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:31.814398+00:00",
+            "sha256": "37b22a50ce386978e09bc1ba3a86963ed3b7f1597ccab99efd5c6ac2de855b0c"
+          }
+        },
+        {
+          "date": "2026-03-27",
+          "track_code": "K",
+          "race_number": 5,
+          "collector_row_sha256": "c5f8090d286d61d091e36c0ea4c9994ffd5c1d2e7f9180ce354cd3080444b33b",
+          "historical_program_number": 1,
+          "distance_m": 2100,
+          "profile_placing": "-",
+          "profile_km_time": "dg",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/klosterskogen-travbane/results/2026-03-27#race-5",
+          "placing": "Disk. galopp",
+          "profile_row_sha256": "687ea11fd41750cd22cb0b72742744f246ad36d74044c4a9804aa62fe576fc92",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:31.187773+00:00",
+            "sha256": "378415c7377fa3803874d3d21876ba27efc4782a62ae832397c67f9da2238fd8"
+          }
+        },
+        {
+          "date": "2026-02-16",
+          "track_code": "FÆ",
+          "race_number": 10,
+          "collector_row_sha256": "de1bd3d027fa1387d68c8048a3a2f92c3a50734296a34f8265a15445d7560003",
+          "historical_program_number": 10,
+          "distance_m": 2180,
+          "profile_placing": "2",
+          "profile_km_time": "30,3 g",
+          "provider": "ATG",
+          "url": "https://www.atg.se/spel/2026-02-16/vp/farjestad/lopp/10/resultat",
+          "placing": "2",
+          "atg_horse_id": 812234,
+          "profile_row_sha256": "2b8cc85f46a77760c26ebdc8b13bc19db7671999aa6ff9504fc5f5b7ec84554c",
+          "receipt": {
+            "url": "https://www.atg.se/services/racinginfo/v1/api/games/vinnare_2026-02-16_15_10",
+            "http": 200,
+            "observed_at": "2026-12-09T08:42:34.511459+00:00",
+            "sha256": "258408da6899cf99e386146a277ec77162a26e2ed0730d655197094b1ec32b2f"
+          },
+          "calendar": {
+            "url": "https://www.atg.se/services/racinginfo/v1/api/calendar/day/2026-02-16",
+            "http": 200,
+            "observed_at": "2026-12-09T08:42:34.340795+00:00",
+            "sha256": "ccf9254c309a43c96c892c0392c1cd657ca146d130d998435ddb1892bb7277fe"
+          }
+        }
+      ]
+    },
+    {
+      "horse": "Hafell Vår",
+      "registration": "578001020200252",
+      "profile": {
+        "url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020200252",
+        "final_url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020200252",
+        "status": 200,
+        "observed_at": "2026-12-09T08:29:07.726072+00:00",
+        "sha256": "8d463c68825f0b61e589d76d7836caf2379583d6e97bd088aae123fad137bf46",
+        "bytes": 158696
+      },
+      "excluded_scratches": [],
+      "starts": [
+        {
+          "date": "2026-11-24",
+          "track_code": "B",
+          "race_number": 6,
+          "collector_row_sha256": "a4e32cb24e5238479b89dba60789aa2dc6ba3da535a2523ca24aa4cc56ec18b3",
+          "historical_program_number": 5,
+          "distance_m": 2160,
+          "profile_placing": "4",
+          "profile_km_time": "30,8",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/bjerke-travbane/results/2026-11-24#race-6",
+          "placing": "4",
+          "profile_row_sha256": "d032bf6c2c40a9982e57295f00fe5845a878b1fff4f29736990332fc8d066094",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:35.684677+00:00",
+            "sha256": "300f37bb61277c8c32ec3984040270eab026ea5f12749c40b7aeef3d118aed6f"
+          }
+        },
+        {
+          "date": "2026-11-22",
+          "track_code": "M",
+          "race_number": 5,
+          "collector_row_sha256": "a0c9d1b3861b0be816b8ed89ab1d158a8df307a20d263f79c8f89c598a39ccb7",
+          "historical_program_number": 4,
+          "distance_m": 1640,
+          "profile_placing": "2",
+          "profile_km_time": "28,2a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/momarken-travbane/results/2026-11-22#race-5",
+          "placing": "2",
+          "profile_row_sha256": "b4b58f8c579d9c05792a6dc73709be1ce0b86b3fc27abacc7fba17a50a55233b",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:36.363606+00:00",
+            "sha256": "d64b0d07d2fecf58c950c6b9f7cfacd635631a87db9cda1992f6145a2e9ae743"
+          }
+        },
+        {
+          "date": "2026-11-13",
+          "track_code": "BI",
+          "race_number": 2,
+          "collector_row_sha256": "c7cee9e551a4646c8c698d21e968bbc3d0e2cf754a6c37469714250684bf16c1",
+          "historical_program_number": 6,
+          "distance_m": 1609,
+          "profile_placing": "2",
+          "profile_km_time": "28,8a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/biri-travbane/results/2026-11-13#race-2",
+          "placing": "2",
+          "profile_row_sha256": "cd8883324b1355b9c915ba2811bf39f01d70581afb6fdbc3fef8c6b8c6d5af63",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:35.456677+00:00",
+            "sha256": "dacad70e09fe88304fd0874eee49dd7f499f2dcca792f5a495b9f314037ea3fd"
+          }
+        },
+        {
+          "date": "2026-10-30",
+          "track_code": "J",
+          "race_number": 4,
+          "collector_row_sha256": "1965c8443a16639c0a2195c421f2bcfb3a383e5607ed7b35f0e84385631b99cf",
+          "historical_program_number": 13,
+          "distance_m": 2120,
+          "profile_placing": "6",
+          "profile_km_time": "31,7",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/jarlsberg-travbane/results/2026-10-30#race-4",
+          "placing": "6",
+          "profile_row_sha256": "333e7a8ded5c02d9782e83b84d219635c6ce414b3efa5142d03143defcb5a58c",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:35.191885+00:00",
+            "sha256": "0af2cdf7af6eb2d27171ff1b4e54642f2c1cd2cf65b5416b07c88b5377042da0"
+          }
+        },
+        {
+          "date": "2026-10-24",
+          "track_code": "ST",
+          "race_number": 1,
+          "collector_row_sha256": "84cd7c01e366ff553660528467a63efd2421f22e7af74056fd0ccd79e63d9fe4",
+          "historical_program_number": 13,
+          "distance_m": 2160,
+          "profile_placing": "7",
+          "profile_km_time": "28,6",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/sorlandets-travpark/results/2026-10-24#race-1",
+          "placing": "7",
+          "profile_row_sha256": "2c7b0ec1b570553ad7e0007b5292ac3984d743cf4da74c1523c341c6b674e9d0",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:34.134716+00:00",
+            "sha256": "7ea377533ce6bf866cbae6bca1e1a81c85447e50cfc29195d62615ee62c58b5b"
+          }
+        }
+      ]
+    },
+    {
+      "horse": "Helhei Sleipner",
+      "registration": "578001020220145",
+      "profile": {
+        "url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020220145",
+        "final_url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020220145",
+        "status": 200,
+        "observed_at": "2026-12-09T08:29:08.337802+00:00",
+        "sha256": "cc189450892e6767579c7ce93d080200580e0621ac6b1c49572f54c62a3a8458",
+        "bytes": 123959
+      },
+      "excluded_scratches": [],
+      "starts": [
+        {
+          "date": "2026-11-24",
+          "track_code": "B",
+          "race_number": 6,
+          "collector_row_sha256": "2b446fb0db239e6be08c7eabe818e6e0bc0e5aded85ac781670f34be8803866b",
+          "historical_program_number": 6,
+          "distance_m": 2160,
+          "profile_placing": "1",
+          "profile_km_time": "30,1",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/bjerke-travbane/results/2026-11-24#race-6",
+          "placing": "1",
+          "profile_row_sha256": "da002d7b260351e2918f111acce09aeed1fb9bec57ab22b27e6481d90f25295a",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:35.684677+00:00",
+            "sha256": "300f37bb61277c8c32ec3984040270eab026ea5f12749c40b7aeef3d118aed6f"
+          }
+        },
+        {
+          "date": "2026-10-30",
+          "track_code": "RO",
+          "race_number": 3,
+          "collector_row_sha256": "3d853485a9071ec72e15c5b927ae7d5a57c7689eee520685f9d40ce74791d442",
+          "historical_program_number": 14,
+          "distance_m": 2160,
+          "profile_placing": "4",
+          "profile_km_time": "30,4",
+          "provider": "ATG",
+          "url": "https://www.atg.se/spel/2026-10-30/vp/romme/lopp/3/resultat",
+          "placing": "4",
+          "atg_horse_id": 816464,
+          "profile_row_sha256": "0852cdb43337d153bfe334b7b5a3a2f67cfc3ed344c238968b22ef99f083cdf4",
+          "receipt": {
+            "url": "https://www.atg.se/services/racinginfo/v1/api/games/vinnare_2026-10-30_23_3",
+            "http": 200,
+            "observed_at": "2026-12-09T08:42:34.845199+00:00",
+            "sha256": "718476742b6b7a8b89ec01b01411d05b04d21e020535cda7e7449cca8854d6aa"
+          },
+          "calendar": {
+            "url": "https://www.atg.se/services/racinginfo/v1/api/calendar/day/2026-10-30",
+            "http": 200,
+            "observed_at": "2026-12-09T08:42:34.676107+00:00",
+            "sha256": "635fba4c928406c2c844e8c0515f5341afea7e9c3d677d6d0632c1bc179fd8c1"
+          }
+        },
+        {
+          "date": "2026-09-18",
+          "track_code": "BI",
+          "race_number": 2,
+          "collector_row_sha256": "f2bfd8e1e4bad8e67acd4b8457ecbc85f0700310ea05747608af51e3d68e849f",
+          "historical_program_number": 7,
+          "distance_m": 2100,
+          "profile_placing": "5",
+          "profile_km_time": "30,7ag",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/biri-travbane/results/2026-09-18#race-2",
+          "placing": "5",
+          "profile_row_sha256": "c0391d832029962189d3062b7280e6b797d65266143ac491376b4a24d9f9377f",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:38.058099+00:00",
+            "sha256": "6f4719de60ca26982f7c3e145d0c51223dcc9e51199c65f68ee61ed1be9db743"
+          }
+        },
+        {
+          "date": "2026-09-08",
+          "track_code": "B",
+          "race_number": 5,
+          "collector_row_sha256": "eb8f660c49d6e2a4e0cc6ca68dcd3d8a7fbd205d7fcf52eb06d93918ecf93ea3",
+          "historical_program_number": 1,
+          "distance_m": 2100,
+          "profile_placing": "3",
+          "profile_km_time": "29,6a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/bjerke-travbane/results/2026-09-08#race-5",
+          "placing": "3",
+          "profile_row_sha256": "a71c6548359d2f473817c187a4abb6155312b935b4d15ada6e8ac56eea562271",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:37.230292+00:00",
+            "sha256": "6421db5818399dfeffe8c691376140000262cfc04cb3a6406d089071be508dd9"
+          }
+        },
+        {
+          "date": "2026-08-22",
+          "track_code": "J",
+          "race_number": 1,
+          "collector_row_sha256": "59850223a96da86583c765a7363fd8fe25aac2d5dc336d7de15392444a74ea4c",
+          "historical_program_number": 5,
+          "distance_m": 2100,
+          "profile_placing": "2",
+          "profile_km_time": "30,8ag",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/jarlsberg-travbane/results/2026-08-22#race-1",
+          "placing": "2",
+          "profile_row_sha256": "53da1c5fd96287cfed7ba9f4fe06d24161cc81a9713ff82c4270cb44feb0952e",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:23.681833+00:00",
+            "sha256": "429f1dba3522df5c309081d57da23372b7898c416401e6ad9b3be9dfbe92ca36"
+          }
+        }
+      ]
+    },
+    {
+      "horse": "Riks Løva",
+      "registration": "578001020220200",
+      "profile": {
+        "url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020220200",
+        "final_url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020220200",
+        "status": 200,
+        "observed_at": "2026-12-09T08:29:08.585799+00:00",
+        "sha256": "7955d3d43c294c724b56e64773e759d7eaadd570cf7eaf90c5574790bb2130c8",
+        "bytes": 129298
+      },
+      "excluded_scratches": [],
+      "starts": [
+        {
+          "date": "2026-11-24",
+          "track_code": "B",
+          "race_number": 6,
+          "collector_row_sha256": "0834352ab4056276af08d5ec95cbee971a4a6bef1efd7b56a7431c681841df8b",
+          "historical_program_number": 12,
+          "distance_m": 2160,
+          "profile_placing": "3",
+          "profile_km_time": "30,8",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/bjerke-travbane/results/2026-11-24#race-6",
+          "placing": "3",
+          "profile_row_sha256": "00f7410aa9ec808d9808c86926162108e3d5feb9e5d8ff82f2954b998c9a9d2d",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:35.684677+00:00",
+            "sha256": "300f37bb61277c8c32ec3984040270eab026ea5f12749c40b7aeef3d118aed6f"
+          }
+        },
+        {
+          "date": "2026-07-03",
+          "track_code": "J",
+          "race_number": 8,
+          "collector_row_sha256": "6cc583a36778f7c503d6c3967a6279bddd20b2a7b6e9e6dec4ac834198c98691",
+          "historical_program_number": 2,
+          "distance_m": 2100,
+          "profile_placing": "-",
+          "profile_km_time": "dg",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/jarlsberg-travbane/results/2026-07-03#race-8",
+          "placing": "Disk. galopp",
+          "profile_row_sha256": "4b0e466ab86eebf582926bb806e8f7bc9239d282568cf97edcb7678014229ccd",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:41.974626+00:00",
+            "sha256": "907d5342aa96e39ac62c81c829f7a0118c4d130d652a22405449882a3282e29a"
+          }
+        },
+        {
+          "date": "2026-06-23",
+          "track_code": "J",
+          "race_number": 3,
+          "collector_row_sha256": "76ca73a059fada1890d6ab7056afe2dd193a2c4a594fb291622b4dffe1544e10",
+          "historical_program_number": 5,
+          "distance_m": 2100,
+          "profile_placing": "0",
+          "profile_km_time": "30,6ag",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/jarlsberg-travbane/results/2026-06-23#race-3",
+          "placing": "0",
+          "profile_row_sha256": "cd6e527bba4a0d1c6775842d2a0ae8a2bbe2e7c3e40e5ac484fde2061fcb285a",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:39.952780+00:00",
+            "sha256": "9029a57a94733e6569ddc3bffa916e56cdc9086a5a5c264c8fc50d6c5f97b449"
+          }
+        },
+        {
+          "date": "2026-06-02",
+          "track_code": "B",
+          "race_number": 5,
+          "collector_row_sha256": "7eed163de0657408cd3afa93d20e9d7d5eed73335abbcbe40006a2a6c1c10835",
+          "historical_program_number": 2,
+          "distance_m": 2140,
+          "profile_placing": "2",
+          "profile_km_time": "29,9",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/bjerke-travbane/results/2026-06-02#race-5",
+          "placing": "2",
+          "profile_row_sha256": "2389eb09e9e8fce3412255292c3fd63a21ebefb59c04166a4a1b8c6e40c6aac7",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:39.638110+00:00",
+            "sha256": "945c500e300d9f9763a758b094085969779e51d94f516616576ac0e11dfea1e8"
+          }
+        },
+        {
+          "date": "2026-05-22",
+          "track_code": "K",
+          "race_number": 2,
+          "collector_row_sha256": "9ae3f3222fe3ce694479058d1e19973b01067c07f2a7f3a969d9db3e948ce0c9",
+          "historical_program_number": 1,
+          "distance_m": 2100,
+          "profile_placing": "4",
+          "profile_km_time": "32,4a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/klosterskogen-travbane/results/2026-05-22#race-2",
+          "placing": "4",
+          "profile_row_sha256": "fe5a54fefd0de941505de6f72502e0fa29b893762627d2d351c23a884c53d76e",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:38.930532+00:00",
+            "sha256": "44f43f8f3a15fd8b1b73add5db209ea37a13ae857e339e4de4b571318e0ef769"
+          }
+        }
+      ]
+    },
+    {
+      "horse": "Rikelig",
+      "registration": "578001020200498",
+      "profile": {
+        "url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020200498",
+        "final_url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020200498",
+        "status": 200,
+        "observed_at": "2026-12-09T08:29:09.376447+00:00",
+        "sha256": "1f278a039ef096a99639ef61d09cba898c203282657c542fe74cce73d23dff05",
+        "bytes": 183622
+      },
+      "excluded_scratches": [],
+      "starts": [
+        {
+          "date": "2026-11-28",
+          "track_code": "BI",
+          "race_number": 6,
+          "collector_row_sha256": "74a5efcbab80a995326af41217de17fc8d006d61e67ba959affa7b4375b3a98e",
+          "historical_program_number": 1,
+          "distance_m": 2100,
+          "profile_placing": "-",
+          "profile_km_time": "br a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/biri-travbane/results/2026-11-28#race-6",
+          "placing": "Brutt løp",
+          "profile_row_sha256": "966a1ccd00ac80ff9036aa11504f3fee54e5d3f2c959babfaf891ab4fcb2bb5e",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:33.450947+00:00",
+            "sha256": "cc51eb41ba17a7fe52eaf715a2613307095e33a8b7ca82a8f4889a1f5a73527b"
+          }
+        },
+        {
+          "date": "2026-11-13",
+          "track_code": "BI",
+          "race_number": 2,
+          "collector_row_sha256": "2e74eecc8d57303efdc7819c1a877f28932e271a84048aaf8e1d601a5ab0f07f",
+          "historical_program_number": 4,
+          "distance_m": 1609,
+          "profile_placing": "3",
+          "profile_km_time": "29,2a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/biri-travbane/results/2026-11-13#race-2",
+          "placing": "3",
+          "profile_row_sha256": "25150f116841b0a17eb77f2e98b00e822e1e50aeb5ab6a91bccc63c90e4edf4e",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:35.456677+00:00",
+            "sha256": "dacad70e09fe88304fd0874eee49dd7f499f2dcca792f5a495b9f314037ea3fd"
+          }
+        },
+        {
+          "date": "2026-10-23",
+          "track_code": "BI",
+          "race_number": 2,
+          "collector_row_sha256": "4b59fe624ebf478cb414d09c1c3786184689f863f7777cfac30554e09f630d45",
+          "historical_program_number": 9,
+          "distance_m": 2140,
+          "profile_placing": "1",
+          "profile_km_time": "30,4",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/biri-travbane/results/2026-10-23#race-2",
+          "placing": "1",
+          "profile_row_sha256": "f782ad01c17c0fa7bde24cc22d1151fb4e3851b2a6553636d2f79eabbb4859c3",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:44.529351+00:00",
+            "sha256": "a3617302f12eb9d782ecfdb92278457f9e460cdb25e33fcdee671d4837571f9f"
+          }
+        },
+        {
+          "date": "2026-10-06",
+          "track_code": "B",
+          "race_number": 3,
+          "collector_row_sha256": "023ff2337f3686d9901fa2b731f43fb380b74f3ae3f31ee161f9a4976f4def44",
+          "historical_program_number": 4,
+          "distance_m": 2140,
+          "profile_placing": "0",
+          "profile_km_time": "30,6",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/bjerke-travbane/results/2026-10-06#race-3",
+          "placing": "0",
+          "profile_row_sha256": "7f8fab614da77ccd4d2054cfed770be1b32ef7c046c9658db4ea1a2391b2cb33",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:42.499338+00:00",
+            "sha256": "775e299fa52cd607be1339a65f60a1cf6ed3644e947a564c6a515d905f0c0fb8"
+          }
+        },
+        {
+          "date": "2026-09-25",
+          "track_code": "M",
+          "race_number": 4,
+          "collector_row_sha256": "1fdf6a9f7d2e9b86a70323dd1ddbe4ca941a8a88c6b6a5932005ccc1327a5186",
+          "historical_program_number": 6,
+          "distance_m": 2140,
+          "profile_placing": "3",
+          "profile_km_time": "31,5a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/momarken-travbane/results/2026-09-25#race-4",
+          "placing": "3",
+          "profile_row_sha256": "240c076a83a4f6bab0c3140b5ac6ccb8e489fbb09df0f990f1a2f0947d31ced0",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:41.875626+00:00",
+            "sha256": "b2e0f2de254b53f207a63b8c8acc9bb2402f2b765da8f0cc4c02e6844283e1fc"
+          }
+        }
+      ]
+    },
+    {
+      "horse": "Brenne Bruno",
+      "registration": "578001020220157",
+      "profile": {
+        "url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020220157",
+        "final_url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020220157",
+        "status": 200,
+        "observed_at": "2026-12-09T08:29:09.636102+00:00",
+        "sha256": "8c1af5ded63f49c2eb84947c3ac91ccb211c39046c1dd4157309ad7f14a62fe7",
+        "bytes": 99228
+      },
+      "excluded_scratches": [],
+      "starts": [
+        {
+          "date": "2026-11-22",
+          "track_code": "M",
+          "race_number": 3,
+          "collector_row_sha256": "4f4fd8ba3d226cff33163b4ada77774b1f826e086e7852cb230afe264e163389",
+          "historical_program_number": 4,
+          "distance_m": 2160,
+          "profile_placing": "-",
+          "profile_km_time": "dg",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/momarken-travbane/results/2026-11-22#race-3",
+          "placing": "Disk. galopp",
+          "profile_row_sha256": "e8602d07b6336688e4045361d16dfa1c234eeb20c67bc49888958b7d64c65145",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:36.363606+00:00",
+            "sha256": "d64b0d07d2fecf58c950c6b9f7cfacd635631a87db9cda1992f6145a2e9ae743"
+          }
+        },
+        {
+          "date": "2026-10-18",
+          "track_code": "ÅR",
+          "race_number": 3,
+          "collector_row_sha256": "77e4d394feba67e8033c7eaca43cabd3fca87258df258a0f2cea6eea956f34ae",
+          "historical_program_number": 4,
+          "distance_m": 1640,
+          "profile_placing": "1",
+          "profile_km_time": "28,2",
+          "provider": "ATG",
+          "url": "https://www.atg.se/spel/2026-10-18/vp/arjang/lopp/3/resultat",
+          "placing": "1",
+          "atg_horse_id": 818033,
+          "profile_row_sha256": "6aeb513167ecf16619b783b3bfdc2acc39bcb27f16f4130ba226fdd85a212c77",
+          "receipt": {
+            "url": "https://www.atg.se/services/racinginfo/v1/api/games/vinnare_2026-10-18_31_3",
+            "http": 200,
+            "observed_at": "2026-12-09T08:42:35.133337+00:00",
+            "sha256": "fef45bdca6ef80aac524dfecb6f977a16f0c646bda55c32b3453c99b88287785"
+          },
+          "calendar": {
+            "url": "https://www.atg.se/services/racinginfo/v1/api/calendar/day/2026-10-18",
+            "http": 200,
+            "observed_at": "2026-12-09T08:42:35.001198+00:00",
+            "sha256": "410a792c1343cfda4da1014d5102edf5173f0c46041d4cb648920f9ba8bb5f22"
+          }
+        },
+        {
+          "date": "2026-10-02",
+          "track_code": "M",
+          "race_number": 1,
+          "collector_row_sha256": "9fa24fe429570ba8d3743ac504fc72bea9fe871ca14971400d9e85b5f7542b3d",
+          "historical_program_number": 6,
+          "distance_m": 2160,
+          "profile_placing": "1",
+          "profile_km_time": "33,9",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/momarken-travbane/results/2026-10-02#race-1",
+          "placing": "1",
+          "profile_row_sha256": "9a2c7e2fecae34f84c9154a6ff60f16bd8981dd9ddc7f30eff7a6da7fd192e89",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:25.735425+00:00",
+            "sha256": "b16a417ea6f1a705fae2a5cb16c58f74436a496dedeae81194bda7cf19a76778"
+          }
+        },
+        {
+          "date": "2026-01-27",
+          "track_code": "B",
+          "race_number": 5,
+          "collector_row_sha256": "c4626a79ea17fd20f6a900a671007277be6eb18aadf48fde9ec2b781af251c4c",
+          "historical_program_number": 12,
+          "distance_m": 2160,
+          "profile_placing": "3",
+          "profile_km_time": "32,8",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/bjerke-travbane/results/2026-01-27#race-5",
+          "placing": "3",
+          "profile_row_sha256": "2a44b5d299a96562ab9691132d290ce1f105e080d907800291e53831326f3458",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:44.720351+00:00",
+            "sha256": "6548716bc5440869bd0e430b7954ddca584abafc6976e24dfd8e8c2e03c08d1f"
+          }
+        },
+        {
+          "date": "2025-12-28",
+          "track_code": "M",
+          "race_number": 4,
+          "collector_row_sha256": "c35c020b174c9863616750b67a391f18029620470946a1fca3f477034ef2de81",
+          "historical_program_number": 2,
+          "distance_m": 2140,
+          "profile_placing": "5",
+          "profile_km_time": "30,8",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/momarken-travbane/results/2025-12-28#race-4",
+          "placing": "5",
+          "profile_row_sha256": "6bd4ee8e6a722e6cd59d2ac570465dce1e0b5335155b25e8d3384d9b0a618730",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:44.878351+00:00",
+            "sha256": "c1579b0c577a8b5e9cf2f6527deb4ca740a60fe5cb87e463922697437991051d"
+          }
+        }
+      ]
+    },
+    {
+      "horse": "Verdande",
+      "registration": "578001020210282",
+      "profile": {
+        "url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020210282",
+        "final_url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020210282",
+        "status": 200,
+        "observed_at": "2026-12-09T08:29:09.915077+00:00",
+        "sha256": "6a6f7427c37b118e644ecb0347d4a96e99738f7edb9e007d7b9c9dbe42d84305",
+        "bytes": 134603
+      },
+      "excluded_scratches": [],
+      "starts": [
+        {
+          "date": "2026-11-28",
+          "track_code": "BI",
+          "race_number": 6,
+          "collector_row_sha256": "d036200c25df8463c1b35587cf598484df5fe0ed193b21c437fa0b4c1a544a37",
+          "historical_program_number": 3,
+          "distance_m": 2100,
+          "profile_placing": "5",
+          "profile_km_time": "29,3a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/biri-travbane/results/2026-11-28#race-6",
+          "placing": "5",
+          "profile_row_sha256": "e494dd451be6095c9144ce3b2612b4bdebf92475bae9ad3e1042fca1bfe52b04",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:33.450947+00:00",
+            "sha256": "cc51eb41ba17a7fe52eaf715a2613307095e33a8b7ca82a8f4889a1f5a73527b"
+          }
+        },
+        {
+          "date": "2026-11-13",
+          "track_code": "BI",
+          "race_number": 2,
+          "collector_row_sha256": "88cb19bce69a3ef29a4d0b865e15e5d48863e42dc0574bff34000b479dd724d4",
+          "historical_program_number": 1,
+          "distance_m": 1609,
+          "profile_placing": "4",
+          "profile_km_time": "29,6a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/biri-travbane/results/2026-11-13#race-2",
+          "placing": "4",
+          "profile_row_sha256": "d73f6e8de2e95726b85ff59835381433ed18ce426cefc0357fd1e38dae28d012",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:35.456677+00:00",
+            "sha256": "dacad70e09fe88304fd0874eee49dd7f499f2dcca792f5a495b9f314037ea3fd"
+          }
+        },
+        {
+          "date": "2026-11-03",
+          "track_code": "B",
+          "race_number": 6,
+          "collector_row_sha256": "75fc12afd5fb83c2ba8b55cb9555b58dea87d7c66d4a3e0788a49b11408911ca",
+          "historical_program_number": 10,
+          "distance_m": 2160,
+          "profile_placing": "0",
+          "profile_km_time": "30,3",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/bjerke-travbane/results/2026-11-03#race-6",
+          "placing": "0",
+          "profile_row_sha256": "5bb712b7e784fa20d381bc76c8848701062a422b24b2f4d32c21dc70acda8f9d",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:46.589027+00:00",
+            "sha256": "92b5fb787f0dd8a1b7dff39a184de2e84cdd7a498cc1429880a65b428dc9f8f3"
+          }
+        },
+        {
+          "date": "2026-10-23",
+          "track_code": "BI",
+          "race_number": 2,
+          "collector_row_sha256": "abca3471c1a84cbce8d3c8d57aeeb8bec425b2f7d83a62469cca73c6deec04bc",
+          "historical_program_number": 10,
+          "distance_m": 2140,
+          "profile_placing": "2",
+          "profile_km_time": "30,7 g",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/biri-travbane/results/2026-10-23#race-2",
+          "placing": "2",
+          "profile_row_sha256": "748beb0db478c7adf31db2d6780d3ff5039cd928ad72a3d0e4b0ed546efeff5e",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:44.529351+00:00",
+            "sha256": "a3617302f12eb9d782ecfdb92278457f9e460cdb25e33fcdee671d4837571f9f"
+          }
+        },
+        {
+          "date": "2026-09-18",
+          "track_code": "BI",
+          "race_number": 2,
+          "collector_row_sha256": "f1305b5a34ff397e3cb440b74e92ed678370cd8c507fcb32d320749a6889f56c",
+          "historical_program_number": 2,
+          "distance_m": 2100,
+          "profile_placing": "1",
+          "profile_km_time": "29,3a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/biri-travbane/results/2026-09-18#race-2",
+          "placing": "1",
+          "profile_row_sha256": "703565a2b20c81b364e52ec374ed9168e612d2a476ce572d225b4e8f62cadc16",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:38.058099+00:00",
+            "sha256": "6f4719de60ca26982f7c3e145d0c51223dcc9e51199c65f68ee61ed1be9db743"
+          }
+        }
+      ]
+    },
+    {
+      "horse": "Braastad Kompis",
+      "registration": "578001020220017",
+      "profile": {
+        "url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020220017",
+        "final_url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020220017",
+        "status": 200,
+        "observed_at": "2026-12-09T08:29:10.243289+00:00",
+        "sha256": "318599654d334037c48d640ef4478c3cf52eca77e2c86571fac80167a9b40176",
+        "bytes": 135469
+      },
+      "excluded_scratches": [],
+      "starts": [
+        {
+          "date": "2026-11-03",
+          "track_code": "B",
+          "race_number": 6,
+          "collector_row_sha256": "cfa7eb306a0d2987386c4cf3048ea8db7548f9dfa35dd3bcd54467e23cd0efbb",
+          "historical_program_number": 13,
+          "distance_m": 2160,
+          "profile_placing": "0",
+          "profile_km_time": "30,4",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/bjerke-travbane/results/2026-11-03#race-6",
+          "placing": "0",
+          "profile_row_sha256": "55399bcad40211e683a6808cbfe14ab8f2fbf58e52d1aa1d690368efc49bdb95",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:46.589027+00:00",
+            "sha256": "92b5fb787f0dd8a1b7dff39a184de2e84cdd7a498cc1429880a65b428dc9f8f3"
+          }
+        },
+        {
+          "date": "2026-10-23",
+          "track_code": "BI",
+          "race_number": 1,
+          "collector_row_sha256": "bbf6bb9dc38ee4211280c564f9d65a93816a87bd66e1e1a49dd182364be02667",
+          "historical_program_number": 3,
+          "distance_m": 2100,
+          "profile_placing": "2",
+          "profile_km_time": "30,7a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/biri-travbane/results/2026-10-23#race-1",
+          "placing": "2",
+          "profile_row_sha256": "dd0fde53928b3ab4a94d70c9704b31aa028f1abb845f3bbb6d1c4b2e3e86f8d4",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:44.529351+00:00",
+            "sha256": "a3617302f12eb9d782ecfdb92278457f9e460cdb25e33fcdee671d4837571f9f"
+          }
+        },
+        {
+          "date": "2026-10-01",
+          "track_code": "BE",
+          "race_number": 4,
+          "collector_row_sha256": "65c7cff707036f6f4150d6c2a44233ba5872b16ce88322b0e11f8c05db425779",
+          "historical_program_number": 9,
+          "distance_m": 2160,
+          "profile_placing": "0",
+          "profile_km_time": "31,1 g",
+          "provider": "ATG",
+          "url": "https://www.atg.se/spel/2026-10-01/vp/bergsaker/lopp/4/resultat",
+          "placing": "0",
+          "atg_horse_id": 814792,
+          "profile_row_sha256": "bf0b00e66dd91a6c2310fc84b37c31b6d97770dfb0aa9d8f527ad07cb7ed9859",
+          "receipt": {
+            "url": "https://www.atg.se/services/racinginfo/v1/api/games/vinnare_2026-10-01_9_4",
+            "http": 200,
+            "observed_at": "2026-12-09T08:42:35.802060+00:00",
+            "sha256": "a58f181bce910093584d06005c674847881e1aa6611a2a6a91b272affd6bab52"
+          },
+          "calendar": {
+            "url": "https://www.atg.se/services/racinginfo/v1/api/calendar/day/2026-10-01",
+            "http": 200,
+            "observed_at": "2026-12-09T08:42:35.639087+00:00",
+            "sha256": "c472989e0362781d0984039bf9f442f2c244e3f5810571eff0c1910d7d78fc97"
+          }
+        },
+        {
+          "date": "2026-09-18",
+          "track_code": "ÅR",
+          "race_number": 9,
+          "collector_row_sha256": "c664a41e342db7b9e395bdd59154b90f10660859db91bd6e31fc539eb22dc0e3",
+          "historical_program_number": 8,
+          "distance_m": 2160,
+          "profile_placing": "2",
+          "profile_km_time": "30,5 g",
+          "provider": "ATG",
+          "url": "https://www.atg.se/spel/2026-09-18/vp/arjang/lopp/9/resultat",
+          "placing": "2",
+          "atg_horse_id": 814792,
+          "profile_row_sha256": "1881cf5f0695ba9a57619dd5deda3df6743aa18b23dee8e46e4653e788cdf160",
+          "receipt": {
+            "url": "https://www.atg.se/services/racinginfo/v1/api/games/vinnare_2026-09-18_31_9",
+            "http": 200,
+            "observed_at": "2026-12-09T08:42:35.472984+00:00",
+            "sha256": "9df37459e908b26c0e63cd1d9705f09448bee07e581ed5ab004bf46cc6ff4805"
+          },
+          "calendar": {
+            "url": "https://www.atg.se/services/racinginfo/v1/api/calendar/day/2026-09-18",
+            "http": 200,
+            "observed_at": "2026-12-09T08:42:35.270418+00:00",
+            "sha256": "b2df6a8c431cd7105f557459052cf91498475d2911507896ff1c87c66782dc67"
+          }
+        },
+        {
+          "date": "2026-09-04",
+          "track_code": "J",
+          "race_number": 4,
+          "collector_row_sha256": "12caa620c6aee53fcbc77e2079d07f95dfa74f41651317784c1d0424cf96963f",
+          "historical_program_number": 10,
+          "distance_m": 2120,
+          "profile_placing": "6",
+          "profile_km_time": "29,4",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/jarlsberg-travbane/results/2026-09-04#race-4",
+          "placing": "6",
+          "profile_row_sha256": "29dbd7a828016cba76c7e033d6b5930411738f7fceaf781c8dc0ff3263aec6b4",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:47.073496+00:00",
+            "sha256": "6092d5e93e6b8855d4a262aa9eb6bc9b473de525814b55ab2a469d2eb82a015e"
+          }
+        }
+      ]
+    },
+    {
+      "horse": "Magnums Ophelia",
+      "registration": "578001020200496",
+      "profile": {
+        "url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020200496",
+        "final_url": "https://www.travsport.no/sportsbasen/sportssok/horse/578001020200496",
+        "status": 200,
+        "observed_at": "2026-12-09T08:29:10.501327+00:00",
+        "sha256": "1f74048cdf3a801650dbd68818ed58a42d20bc1731792481ce8d3d2f2088d636",
+        "bytes": 138375
+      },
+      "excluded_scratches": [],
+      "starts": [
+        {
+          "date": "2026-11-13",
+          "track_code": "BI",
+          "race_number": 2,
+          "collector_row_sha256": "31330fc806ed4fddfc8c279b6277086fa5b6a2702a8c041d18426ca88ea59d21",
+          "historical_program_number": 3,
+          "distance_m": 1609,
+          "profile_placing": "1",
+          "profile_km_time": "28,5a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/biri-travbane/results/2026-11-13#race-2",
+          "placing": "1",
+          "profile_row_sha256": "af3f5e0998b9c03ddd27fe59d89f5fd54e4d42fbc6021494e5e870450429751d",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:35.456677+00:00",
+            "sha256": "dacad70e09fe88304fd0874eee49dd7f499f2dcca792f5a495b9f314037ea3fd"
+          }
+        },
+        {
+          "date": "2026-11-02",
+          "track_code": "ÅR",
+          "race_number": 8,
+          "collector_row_sha256": "6cc3af5405a3ff2c226ea32d130af5db8d712175e507dd6a2238b656ba985a55",
+          "historical_program_number": 9,
+          "distance_m": 2160,
+          "profile_placing": "1",
+          "profile_km_time": "29,6",
+          "provider": "ATG",
+          "url": "https://www.atg.se/spel/2026-11-02/vp/arjang/lopp/8/resultat",
+          "placing": "1",
+          "atg_horse_id": 812525,
+          "profile_row_sha256": "7ddbd54d00ea0faddba389beffc2abc1ba7b0449e9759e1963dce331ce820793",
+          "receipt": {
+            "url": "https://www.atg.se/services/racinginfo/v1/api/games/vinnare_2026-11-02_31_8",
+            "http": 200,
+            "observed_at": "2026-12-09T08:42:36.146068+00:00",
+            "sha256": "d4244e4230d43a3a877fcf5f222d24418a383468f35e793087fafe85e105ad00"
+          },
+          "calendar": {
+            "url": "https://www.atg.se/services/racinginfo/v1/api/calendar/day/2026-11-02",
+            "http": 200,
+            "observed_at": "2026-12-09T08:42:35.932059+00:00",
+            "sha256": "e0445e292d0bc9cd8c6958c655a348d88ad97fe67e44225bc06d29db51493ead"
+          }
+        },
+        {
+          "date": "2026-10-18",
+          "track_code": "ÅR",
+          "race_number": 3,
+          "collector_row_sha256": "aa04d84e45a404650eaf80f0743047824aea46d99f8d999a4a02f36fcd928aad",
+          "historical_program_number": 13,
+          "distance_m": 1660,
+          "profile_placing": "7",
+          "profile_km_time": "29,9 g",
+          "provider": "ATG",
+          "url": "https://www.atg.se/spel/2026-10-18/vp/arjang/lopp/3/resultat",
+          "placing": "7",
+          "atg_horse_id": 812525,
+          "profile_row_sha256": "985ed1ea6246fe5e87ab20d55271fcd4d91445d7c5840795d251403bcb050438",
+          "receipt": {
+            "url": "https://www.atg.se/services/racinginfo/v1/api/games/vinnare_2026-10-18_31_3",
+            "http": 200,
+            "observed_at": "2026-12-09T08:42:35.133337+00:00",
+            "sha256": "fef45bdca6ef80aac524dfecb6f977a16f0c646bda55c32b3453c99b88287785"
+          },
+          "calendar": {
+            "url": "https://www.atg.se/services/racinginfo/v1/api/calendar/day/2026-10-18",
+            "http": 200,
+            "observed_at": "2026-12-09T08:42:35.001198+00:00",
+            "sha256": "410a792c1343cfda4da1014d5102edf5173f0c46041d4cb648920f9ba8bb5f22"
+          }
+        },
+        {
+          "date": "2026-10-06",
+          "track_code": "B",
+          "race_number": 3,
+          "collector_row_sha256": "9f37fc79898ec508dc6f00947fc23cbeded150cc958a9cf41af54cd9182abd25",
+          "historical_program_number": 5,
+          "distance_m": 2140,
+          "profile_placing": "0",
+          "profile_km_time": "32,6 g",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/bjerke-travbane/results/2026-10-06#race-3",
+          "placing": "0",
+          "profile_row_sha256": "96dc97e2e2dac7c4b6a852725ce4f1f721e81b1f1a78561441bfe0ea6494a798",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:42.499338+00:00",
+            "sha256": "775e299fa52cd607be1339a65f60a1cf6ed3644e947a564c6a515d905f0c0fb8"
+          }
+        },
+        {
+          "date": "2026-09-25",
+          "track_code": "M",
+          "race_number": 4,
+          "collector_row_sha256": "241e132907a4f767bab379274ead55edc62ca173913fca1b98cfa14ab505bf33",
+          "historical_program_number": 10,
+          "distance_m": 2140,
+          "profile_placing": "2",
+          "profile_km_time": "30,9a",
+          "provider": "DNT",
+          "url": "https://www.travsport.no/travbaner/momarken-travbane/results/2026-09-25#race-4",
+          "placing": "2",
+          "profile_row_sha256": "010a3dc3b2bb34dd9d7e02fc6921da6c8b99c74c57498b7b68c1fbaa3aa5eee2",
+          "receipt": {
+            "http": 200,
+            "observed_at": "2026-12-09T08:41:41.875626+00:00",
+            "sha256": "b2e0f2de254b53f207a63b8c8acc9bb2402f2b765da8f0cc4c02e6844283e1fc"
+          }
+        }
+      ]
+    }
+  ]
+}

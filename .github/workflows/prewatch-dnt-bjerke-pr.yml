@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - scripts/prewatch_dnt_bjerke_replay.py
+      - scripts/check_bjerke_result_evidence.py
+      - docs/evidence/prewatch-bjerke-2026-12-08-r6.json
       - .github/workflows/prewatch-dnt-bjerke-pr.yml
 
 permissions:
@@ -32,15 +34,8 @@ jobs:
         run: |
           gh run download 48098489899 --repo Maremoo2/rikstoto-program-collector \
             --name prewatch-bridge-fallback --dir "$RUNNER_TEMP/collector"
-      - name: Corroborate the archived field and candidate starts
+      - name: Check recorded results against the pinned Collector field
         run: |
           archive="$RUNNER_TEMP/collector/release-assets/rikstoto-2026-12-08-20261208T155321519181Z.zip"
-          python scripts/prewatch_dnt_bjerke_replay.py "$archive" "$archive.sha256" "$RUNNER_TEMP/bjerke-evidence"
-      - name: Preserve retrospective evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: bjerke-dnt-retrospective-${{ github.run_id }}
-          path: ${{ runner.temp }}/bjerke-evidence/
-          if-no-files-found: warn
-          retention-days: 14
+          python scripts/check_bjerke_result_evidence.py "$archive" "$archive.sha256" \
+            docs/evidence/prewatch-bjerke-2026-12-08-r6.json
