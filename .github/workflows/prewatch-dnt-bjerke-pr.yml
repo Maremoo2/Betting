@@ -1,0 +1,41 @@
+name: Bjerke DNT identity and prior starts (retrospective)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - scripts/prewatch_dnt_bjerke_replay.py
+      - scripts/check_bjerke_result_evidence.py
+      - docs/evidence/prewatch-bjerke-2026-12-08-r6.json
+      - .github/workflows/prewatch-dnt-bjerke-pr.yml
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  retrospective:
+    if: github.repository == 'Maremoo2/Betting' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dev/prewatch-dnt-bjerke-20261208'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -e '.[dev]'
+      - name: Run focused source contract regressions
+        run: python -m pytest -q tests/test_dnt_profile_history_excerpts.py tests/test_collector_explicit_scope.py tests/test_prewatch004_pack.py
+      - name: Fetch pinned Collector original
+        env:
+          GH_TOKEN: ${{ secrets.CLOUD_RUN_COLLECTOR_READ_TOKEN || github.token }}
+        run: |
+          gh run download 48098489899 --repo Maremoo2/rikstoto-program-collector \
+            --name prewatch-bridge-fallback --dir "$RUNNER_TEMP/collector"
+      - name: Check recorded results against the pinned Collector field
+        run: |
+          archive="$RUNNER_TEMP/collector/release-assets/rikstoto-2026-12-08-20261208T155321519181Z.zip"
+          python scripts/check_bjerke_result_evidence.py "$archive" "$archive.sha256" \
+            docs/evidence/prewatch-bjerke-2026-12-08-r6.json
