@@ -673,7 +673,7 @@ jobs:
           name: core003-pilot-report-${{ github.run_id }}
           path: core003-pilot-report.json
           if-no-files-found: warn
-          retention-days: 21
+          retention-days: 60
 
       - name: Upload Collector-to-Betting import and model admission evidence
         if: steps.gate.outputs.run == 'true' && always()
@@ -682,7 +682,7 @@ jobs:
           name: collector-handoff-${{ github.run_id }}
           path: collector-handoff.json
           if-no-files-found: warn
-          retention-days: 21
+          retention-days: 60
 
       - name: Upload Collector original provenance used for PIT verification
         if: steps.gate.outputs.run == 'true' && always()
@@ -691,7 +691,7 @@ jobs:
           name: pit003a-collector-evidence-${{ github.run_id }}
           path: pit003a-collector-archive/
           if-no-files-found: ignore
-          retention-days: 21
+          retention-days: 60
 
       - name: Upload frozen model research report (not a bet)
         if: steps.gate.outputs.run == 'true' && always()
@@ -700,7 +700,7 @@ jobs:
           name: bet-mvp-shadow-${{ github.run_id }}
           path: bet-mvp-shadow/
           if-no-files-found: ignore
-          retention-days: 21
+          retention-days: 60
 
       - name: Persist isolated research state for next pilot
         if: steps.gate.outputs.run == 'true' && steps.gate.outputs.execute == 'true' && steps.restore.outcome == 'success' && success()
@@ -766,7 +766,7 @@ jobs:
           name: full-race-intelligence-core003-${{ github.run_id }}
           path: full-race-intelligence-core003.json
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 60
 
       - name: Upload original T-4 source receipts
         if: steps.gate.outputs.run == 'true' && always()
@@ -775,7 +775,7 @@ jobs:
           name: pit003a-source-receipts-${{ github.run_id }}
           path: pit003a-source-receipts/
           if-no-files-found: ignore
-          retention-days: 21
+          retention-days: 60
 
   outcome-research:
     needs: source-pilot
@@ -901,7 +901,7 @@ jobs:
           name: pit003a-prior-frozen-models-${{ github.run_id }}
           path: pit003a-prior-models/
           if-no-files-found: ignore
-          retention-days: 21
+          retention-days: 60
 
       - name: Upload PIT T-4 research attestations (NO BET)
         if: always()
@@ -910,7 +910,7 @@ jobs:
           name: pit003a-attestations-${{ github.run_id }}
           path: pit003a-attestations/
           if-no-files-found: ignore
-          retention-days: 21
+          retention-days: 60
 
       - name: Upload MVP-009 decision diagnostics (RESEARCH ONLY, NO BET)
         if: always()
@@ -919,7 +919,7 @@ jobs:
           name: mvp009-decision-audits-${{ github.run_id }}
           path: mvp009-decision-audits/
           if-no-files-found: warn
-          retention-days: 21
+          retention-days: 60
 
       # DEV-011 is strictly separate from PIT-003A's original prior-model recovery.
       # Paginate EVERY existing GitHub artifact page. No latest-N truncation and
@@ -1127,7 +1127,7 @@ jobs:
           name: research-ledger-${{ github.run_id }}
           path: research-ledger/
           if-no-files-found: error
-          retention-days: 21
+          retention-days: 60
 
       # Join existing original source/model/coverage/scorecard artifacts. This
       # research sidecar can fail without rewriting or blocking CORE-003 state.
@@ -1204,7 +1204,7 @@ jobs:
           name: dev009-outcome-scorecards-${{ github.run_id }}
           path: dev009-outcome-scorecards/
           if-no-files-found: warn
-          retention-days: 21
+          retention-days: 60
 
       - name: Upload DEV-011 cumulative original coverage manifest (NO BET)
         if: always()
@@ -1213,7 +1213,7 @@ jobs:
           name: dev011-coverage-manifest-${{ github.run_id }}
           path: dev011-coverage/
           if-no-files-found: warn
-          retention-days: 21
+          retention-days: 60
 
   acceptance-clock-0:
     if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && inputs.acceptance_schedule
