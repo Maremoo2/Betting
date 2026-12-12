@@ -1,0 +1,74 @@
+name: Pre-Watch Collector publication replay
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - src/hbi/prewatch_collector.py
+      - tests/test_prewatch_collector.py
+      - .github/workflows/prewatch-hourly.yml
+      - .github/workflows/prewatch-collector-publication-replay.yml
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  publication-replay:
+    if: github.repository == 'Maremoo2/Betting' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -e '.[dev]'
+      - run: pytest -q tests/test_prewatch_collector.py tests/test_p0_pr240_terminal_retention.py tests/test_scheduled_run.py tests/test_collector_explicit_scope.py
+      - name: Replay the pinned Collector publication against the actual acceptance clock
+        env:
+          GH_TOKEN: ${{ secrets.CLOUD_RUN_COLLECTOR_READ_TOKEN || github.token }}
+        run: |
+          root="$RUNNER_TEMP/collector-publication"
+          gh run download 48098489899 --repo Maremoo2/rikstoto-program-collector \
+            --name prewatch-bridge-fallback --dir "$root"
+          python - "$root" <<'PY'
+          import json
+          import sys
+          from datetime import datetime, timedelta
+          from pathlib import Path
+
+          from hbi.cloud_run002_import import import_source
+          from hbi.prewatch_collector import STALE, verify_publication
+          from hbi.storage import SQLiteStore
+
+          root = Path(sys.argv[1])
+          now = datetime.fromisoformat("2026-12-08T16:04:16+00:00")
+          archive, checksum, report = verify_publication(root, "2026-12-08", clock=lambda: now)
+          assert report["archive_sha256"] == "6ed6e020122354315c2dace85661ab407eb720d46d2c06a9619c23c96af32dcc"
+          assert len(report["scope"]) == 12
+          assert "RIKSTOTO:BJ_NR_2026-12-08:6" in report["scope"]
+          assert 0 < report["snapshot_age_seconds"] < 1800
+          _, _, stale = verify_publication(root, "2026-12-08", clock=lambda: now + timedelta(minutes=30))
+          assert stale["reason"] == STALE and not stale["scope"]
+
+          db = SQLiteStore(root / "isolated.sqlite")
+          db.initialize(Path("db/schema.sql"))
+          db.apply_migrations(Path("db/migrations"))
+          result = import_source(db, archive, checksum, date_oslo="2026-12-08", race_ids=report["scope"])
+          assert result["source_ready"] == 12
+          totals = {table: len(db.fetch_table(table)) for table in ("races", "runners", "provider_payloads")}
+          assert import_source(db, archive, checksum, date_oslo="2026-12-08", race_ids=report["scope"]) == result
+          assert totals == {table: len(db.fetch_table(table)) for table in totals}
+          assert not result["pit_certified"] and not result["bet_authorized"]
+          print(json.dumps({
+              "archive_sha256": report["archive_sha256"],
+              "snapshot_age_seconds": report["snapshot_age_seconds"],
+              "source_ready": result["source_ready"],
+              "observed_runners": result["observed_runners"],
+              "replay": "RETROSPECTIVE",
+              "idempotent": True,
+          }))
+          PY

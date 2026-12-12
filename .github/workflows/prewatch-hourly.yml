@@ -28,7 +28,7 @@ concurrency:
 jobs:
   prewatch:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -111,77 +111,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.CLOUD_RUN_COLLECTOR_READ_TOKEN || github.token }}
         shell: bash
-        run: |
-          set -euo pipefail
-          source_dir="$RUNNER_TEMP/prewatch-collector"
-          mkdir -p "$source_dir"
-          gh api -X GET repos/Maremoo2/rikstoto-program-collector/actions/workflows/rikstoto-morning.yml/runs \
-            -f branch=main -f status=success -f per_page=30 > "$source_dir/runs.json"
-          read -r run day < <(python - "$source_dir/runs.json" <<'PY'
-          import json
-          import sys
-          from datetime import UTC, datetime
-          from pathlib import Path
-          from zoneinfo import ZoneInfo
-          from hbi.collector_handoff import select_collector_run
-
-          now = datetime.now(UTC)
-          day = now.astimezone(ZoneInfo("Europe/Oslo")).date().isoformat()
-          run = select_collector_run(json.loads(Path(sys.argv[1]).read_bytes())["workflow_runs"], {day}, now)
-          if run is None:
-              Path("run-audit.json").write_text(json.dumps({
-                  "status": "BLOCKED", "terminal_status": "MISSING_PROVIDER_INPUT",
-                  "reason": "COLLECTOR_SAME_DAY_ORIGINAL_UNAVAILABLE",
-                  "bet_authority": False, "pit_certified": False,
-              }), encoding="utf-8")
-              raise SystemExit("COLLECTOR_SAME_DAY_ORIGINAL_UNAVAILABLE")
-          print(run["id"], day)
-          PY
-          )
-          gh run download "$run" --repo Maremoo2/rikstoto-program-collector \
-            --name prewatch-bridge-fallback --dir "$source_dir"
-          python - "$source_dir" "$day" <<'PY'
-          import json
-          import os
-          import sys
-          from datetime import UTC, datetime
-          from pathlib import Path
-          from hbi.cloud_run001_archive import audit_release
-          from hbi.prewatch_terminal import classify_collector_scope
-
-          root, day = Path(sys.argv[1]), sys.argv[2]
-          archives = sorted((root / "release-assets").glob(f"rikstoto-{day}-*.zip"))
-          if len(archives) != 1:
-              raise SystemExit("COLLECTOR_SAME_DAY_ARCHIVE_MISSING_OR_AMBIGUOUS")
-          archive = archives[0]
-          checksum = Path(str(archive) + ".sha256")
-          receipt = audit_release(archive, checksum)
-          if receipt["date_oslo"] != day:
-              raise SystemExit("COLLECTOR_ARCHIVE_WRONG_DAY")
-          index = json.loads((root / "prewatch_feed/index.json").read_bytes())
-          report = classify_collector_scope(index, day=day, run_id=receipt["run_id"], now=datetime.now(UTC))
-          report["archive_sha256"] = receipt["archive_sha256"]
-          scope_file = root / "scope-report.json"
-          scope_file.write_text(json.dumps(report), encoding="utf-8")
-          scope = report["scope"]
-          if not scope:
-              empty_ok = (report["coverage_complete"] and report["terminal_status"] in
-                          {"NO_PLANNED_RACES", "NO_REMAINING_BEFORE_CUTOFF"})
-              Path("run-audit.json").write_text(json.dumps(
-                  dict(report, status="OK" if empty_ok else "BLOCKED")), encoding="utf-8")
-              if not empty_ok:
-                  raise SystemExit(report["reason"])
-              with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-                  output.write("terminal_only=true\n")
-              raise SystemExit(0)
-          with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
-              output.write(f"HBI_COLLECTOR_ARCHIVE_ZIP={archive}\n")
-              output.write(f"HBI_COLLECTOR_ARCHIVE_SHA256={checksum}\n")
-              output.write(f"HBI_COLLECTOR_DATE_OSLO={day}\n")
-              output.write(f"HBI_COLLECTOR_RACE_IDS_JSON={json.dumps(scope)}\n")
-              output.write(f"HBI_COLLECTOR_SCOPE_REPORT={scope_file}\n")
-          print("COLLECTOR_ORIGINAL_ARCHIVE_VERIFIED", receipt["archive_sha256"])
-          PY
+        run: python -m hbi.prewatch_collector "$RUNNER_TEMP/prewatch-collector"
 
       - name: Run HBI PRE-WATCH
         id: prewatch
