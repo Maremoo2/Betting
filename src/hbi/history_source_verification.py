@@ -155,6 +155,29 @@ def sources(path, *, expected_sha=SOURCE_SHA, expected_schema="M7B1A_OFFICIAL_SO
         return records
 
 
+def dnt_result_row(text, registration, race_number, horse_name):
+    """Bind an official result row to the exact race, UELN and horse name."""
+    matches = []
+    for match in re.finditer(r"<tr\b[^>]*>.*?</tr>", text, re.DOTALL):
+        if f'href="/sportsbasen/sportssok/horse/{registration}"' not in match[0]:
+            continue
+        races = re.findall(r'<span class="sr-only">Løp (\d+)</span>', text[:match.start()])
+        if races and int(races[-1]) == race_number:
+            cells = ResultCells()
+            cells.feed(match[0])
+            heading = text.rfind("<h2", 0, match.start())
+            table = text.find("<table", heading)
+            intro = html.unescape(text[heading:table])
+            method = "AUTO" if re.search(r"\bAutostart\b", intro) else "VOLT" if re.search(r"\bVolt(?:e)?start\b", intro) else "UNKNOWN"
+            matches.append((cells.cells, method, intro))
+    if len(matches) != 1:
+        raise ValueError("DNT_HISTORICAL_REGISTRATION_OR_RACE_NOT_FOUND")
+    cells, method, intro = matches[0]
+    if len(cells) < 6 or name_key(cells[2]) != name_key(horse_name):
+        raise ValueError("DNT_OFFICIAL_ROW_CONFLICT")
+    return cells, method, intro
+
+
 def dnt_review(row, case, source, program):
     meta, body = checked_source(source)
     expected_url = f"https://www.travsport.no/travbaner/{case['track_slug']}/results/{row['historical_date']}"
@@ -170,24 +193,8 @@ def dnt_review(row, case, source, program):
     if (len(target) != 1 or target[0]["horseRegistrationNumber"] != case["registration"]
             or name_key(target[0]["horseName"]) != name_key(row["target_horse_name"])):
         raise ValueError("DNT_TARGET_REGISTRATION_CONFLICT")
-    matches = []
-    for match in re.finditer(r"<tr\b[^>]*>.*?</tr>", text, re.DOTALL):
-        if f'href="/sportsbasen/sportssok/horse/{case["registration"]}"' not in match[0]:
-            continue
-        races = re.findall(r'<span class="sr-only">Løp (\d+)</span>', text[:match.start()])
-        if races and int(races[-1]) == row["historical_race_number"]:
-            cells = ResultCells()
-            cells.feed(match[0])
-            heading = text.rfind("<h2", 0, match.start())
-            table = text.find("<table", heading)
-            intro = html.unescape(text[heading:table])
-            method = "AUTO" if re.search(r"\bAutostart\b", intro) else "VOLT" if re.search(r"\bVolt(?:e)?start\b", intro) else "UNKNOWN"
-            matches.append((cells.cells, method))
-    if len(matches) != 1:
-        raise ValueError("DNT_HISTORICAL_REGISTRATION_OR_RACE_NOT_FOUND")
-    cells, method = matches[0]
-    if len(cells) < 6 or name_key(cells[2]) != name_key(row["target_horse_name"]):
-        raise ValueError("DNT_OFFICIAL_ROW_CONFLICT")
+    cells, method, _ = dnt_result_row(text, case["registration"], row["historical_race_number"],
+                                   row["target_horse_name"])
     prefixes = {"bjerke-travbane": "BJ", "jarlsberg-travbane": "JA", "biri-travbane": "BI", "momarken-travbane": "MO",
         "klosterskogen-travbane": "KL", "varig-orkla-arena": "OR"}
     if f"{prefixes[case['track_slug']]}_NR_{row['historical_date']}/{row['historical_race_number']}" not in text:
