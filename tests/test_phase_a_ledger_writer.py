@@ -234,6 +234,8 @@ def test_live_reader_auth_failure_prevents_batch(monkeypatch):
     monkeypatch.setattr(phase_a_ledger_writer, "positions_from_collector",
                         lambda *a: positions)
 
+    monkeypatch.setattr(phase_a_contract, "validate_envelope", lambda *_: None)
+
     def rejected_read(packet_sha):
         assert packet_sha == expected_sha
         raise PermissionError("READ_AUTH_REJECTED")
@@ -436,3 +438,29 @@ def test_isolated_transport_error_is_redacted_and_never_retried(monkeypatch, sta
         assert answer["reason"] == "WRITE_STATUS_OR_FORMULA_UNVERIFIED"
         assert sheet.calls == 1
     assert "private-provider-error" not in json.dumps(answer)
+
+def test_unscored_draft_does_not_start_fresh_rechecks(monkeypatch):
+    from test_phase_a_contract import envelope_fixture, packet_fixture
+    from test_phase_a_finalizer import NOW
+
+    from hbi import phase_a_ledger_writer
+
+    class BeforeStartClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
+
+    packet = packet_fixture()
+    packet["replay_only"] = False
+    envelope = envelope_fixture(packet)
+    del envelope["draft"]["champion_provisional"]
+    del envelope["draft"]["champion_evidence"]
+    monkeypatch.setattr(phase_a_ledger_writer, "datetime", BeforeStartClock)
+    ledger = MemoryLedger()
+
+    def forbidden(_):
+        pytest.fail("Unscored DRAFT started fresh source rechecks")
+
+    report = write_live(ledger, packet, envelope, expected_sha=digest(packet), read_rechecks=forbidden)
+    assert report["reason"] == "006A_MISSING_SCORE_EVIDENCE"
+    assert ledger.attempts == 0

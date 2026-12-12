@@ -7,12 +7,20 @@ from __future__ import annotations
 
 import hashlib
 import html
+import json
 import re
 from datetime import date, datetime
 from urllib.parse import urldefrag
 
 from .history_source_verification import checked_source, dnt_result_row, inspect_dnt_profile_history
 from .provider_capability import name_key
+
+# Restrict positive untimed review to the exact independently captured ordinary
+# race. Other untimed rows retain review-required evidence.
+FORUS_UNTIMED_URI = "https://www.travsport.no/travbaner/forus-travbane/results/2026-11-17#race-2"
+FORUS_PARTICIPATION_URI = "https://www.rikstoto.no/api/results/raceDays/FO_NR_2026-11-17/2/completeresults"
+FORUS_PARTICIPATION_SHA = "b153b0ca54ad95503e1d67d01c5e9bcb4f34bced01b75bd8075fa2b22a344f45"
+FORUS_PARTICIPATION_OBSERVED = datetime.fromisoformat("2026-12-12T09:40:22.9604739Z")
 
 
 def source_key(uri: str) -> str:
@@ -29,6 +37,39 @@ def _unbound_date(row):
         return date.fromisoformat(f"{year}-{month}-{day}").isoformat()
     except (IndexError, KeyError, TypeError, ValueError):
         return None
+
+
+def _untimed_participation(row, method, intro, registration, name, cutoff, load):
+    # DNT's result marker by itself also occurs in trial and qualification races.
+    if (row["official_race_uri"] != FORUS_UNTIMED_URI or method != "AUTO"
+            or re.search(r"Prøveløp|Mønstringsløp|Monté", intro, re.IGNORECASE)):
+        return None
+    try:
+        meta, raw = checked_source(load(FORUS_PARTICIPATION_URI))
+    except (FileNotFoundError, KeyError):
+        return None
+    if (meta["url"] != FORUS_PARTICIPATION_URI or meta.get("final_url") != FORUS_PARTICIPATION_URI
+            or meta["sha256"] != FORUS_PARTICIPATION_SHA
+            or datetime.fromisoformat(meta["observed_at"]) != FORUS_PARTICIPATION_OBSERVED
+            or FORUS_PARTICIPATION_OBSERVED >= cutoff):
+        raise ValueError("DNT_UNTIMED_PARTICIPATION_ORIGINAL_CONFLICT")
+    payload = json.loads(raw)
+    result = payload["result"]
+    if (payload["success"] is not True or result["startMethod"] != "A"
+            or result["startTime"][:10] != row["date"]):
+        raise ValueError("DNT_UNTIMED_PARTICIPATION_RACE_CONFLICT")
+    number = int(row["historical_program_number_raw"])
+    match = [r for r in result["results"] if r["startNumber"] == number]
+    if len(match) != 1:
+        raise ValueError("DNT_UNTIMED_PARTICIPATION_FIELD_CONFLICT")
+    member = match[0]
+    if (member["horseRegistrationNumber"] != registration or name_key(member["horseName"]) != name_key(name)
+            or type(member["place"]) is not int or member["place"] <= 0
+            or str(member["place"]) != row["placing_raw"]
+            or member["distance"] != int(row["distance_raw"].split("/")[-1])
+            or "".join(member["kmTime"].split()) != "".join(row["km_time_raw"].split())):
+        raise ValueError("DNT_UNTIMED_PARTICIPATION_RUNNER_CONFLICT")
+    return meta
 
 
 def review_horse(horse, day, cutoff, load):
@@ -48,7 +89,8 @@ def review_horse(horse, day, cutoff, load):
         raise ValueError("DNT_PROFILE_HORSE_NAME_CONFLICT")
 
     report = {"registration": registration, "horse": name, "profile": profile_source[0],
-              "actual_starts": [], "excluded_scratches": [], "excluded_trials": [], "blocker": None}
+              "actual_starts": [], "excluded_scratches": [], "excluded_trials": [],
+              "unbound_profile_rows": profile["unbound_rows"], "blocker": None}
     unbound = [_unbound_date(row) for row in profile["unbound_rows"]]
     if None in unbound:
         report["blocker"] = "INDEPENDENT_UNBOUND_HISTORY_REVIEW_REQUIRED"
@@ -78,7 +120,7 @@ def review_horse(horse, day, cutoff, load):
         observed = datetime.fromisoformat(meta["observed_at"])
         if meta["url"] != uri or meta["final_url"] != uri or observed >= cutoff:
             raise ValueError("DNT_RESULT_SOURCE_OR_CUTOFF_CONFLICT")
-        cells, _, intro = dnt_result_row(raw.decode("utf-8"), registration, row["race_number"], name)
+        cells, method, intro = dnt_result_row(raw.decode("utf-8"), registration, row["race_number"], name)
         if len(cells) < 6 or int(cells[1]) != int(row["historical_program_number_raw"]):
             raise ValueError("DNT_RESULT_PROGRAM_NUMBER_CONFLICT")
         evidence = {"profile_row": row, "result": meta, "placing": cells[0]}
@@ -89,21 +131,33 @@ def review_horse(horse, day, cutoff, load):
             report["excluded_trials"].append(evidence)
             continue
         official_time = "".join(cells[5].split())
-        untimed = (cells[0] == "Tid ikke tatt" and official_time in {"nca", "ncag"}
-                   and row["placing_raw"].isdigit())
-        known_result = cells[0].isdigit() or cells[0] in {"Disk. galopp", "Brutt løp"}
-        placing_matches = (cells[0] == row["placing_raw"] or
-                           (row["placing_raw"], cells[0]) in {
-                               ("-", "0"), ("-", "Disk. galopp"), ("-", "Brutt løp"),
-                           })
-        if (int(cells[3]) != int(row["distance_raw"].split("/")[-1])
-                or official_time != "".join(row["km_time_raw"].split())
-                or not official_time or not (untimed or (known_result and placing_matches))):
-            raise ValueError("DNT_RESULT_PROFILE_CONFLICT")
-        if untimed:
-            # The result page confirms participation but reports an untimed
-            # status in the place column. Keep the profile place as raw evidence.
-            evidence.update(placing=None, result_status="UNTIMED_START", km_time_status="NOT_REPORTED")
+        matches_raw = (int(cells[3]) == int(row["distance_raw"].split("/")[-1])
+                       and official_time == "".join(row["km_time_raw"].split()))
+        if cells[0] == "Tid ikke tatt":
+            evidence.update(placing=None, km_time=None, official_status=cells[0],
+                            official_km_time_raw=cells[5], race_context=intro,
+                            km_time_status="NOT_REPORTED")
+            participation = None
+            blocker = "DNT_MISSING_TIME_PARTICIPATION_REVIEW_REQUIRED"
+            if not matches_raw or official_time not in {"nc", "nca", "ncg", "ncag"}:
+                blocker = "DNT_MISSING_TIME_PROFILE_CONFLICT"
+            elif row["placing_raw"].isdigit() and int(row["placing_raw"]) > 0:
+                participation = _untimed_participation(
+                    row, method, intro, registration, name, cutoff, load,
+                )
+            if participation is None:
+                report["missing_time_result"] = dict(evidence, participation_status="REVIEW_REQUIRED")
+                report["blocker"] = blocker
+                return report
+            evidence.update(result_status="UNTIMED_START", participation_source=participation)
+        else:
+            known_result = cells[0].isdigit() or cells[0] in {"Disk. galopp", "Brutt løp"}
+            placing_matches = (cells[0] == row["placing_raw"] or
+                               (row["placing_raw"], cells[0]) in {
+                                   ("-", "0"), ("-", "Disk. galopp"), ("-", "Brutt løp"),
+                               })
+            if not (matches_raw and official_time and known_result and placing_matches):
+                raise ValueError("DNT_RESULT_PROFILE_CONFLICT")
         report["actual_starts"].append(evidence)
         if len(report["actual_starts"]) == 5:
             return report
@@ -115,7 +169,6 @@ def review_horse(horse, day, cutoff, load):
 
 def review_bridge(bridge, race_id, load, *, clock):
     """Verify the selected original and aggregate results without granting authority."""
-    import json
     from datetime import timedelta
 
     from .cloud_run002_import import OriginalArchive, prepare_source
@@ -164,7 +217,6 @@ def review_bridge(bridge, race_id, load, *, clock):
 
 def main():
     import argparse
-    import json
     from datetime import UTC
     from pathlib import Path
 
@@ -176,6 +228,12 @@ def main():
     args = parser.parse_args()
 
     def load(uri):
+        if uri == FORUS_PARTICIPATION_URI:
+            original = args.sources / "forus-2026-11-17-r2-rikstoto.body"
+            receipt = args.sources / "forus-2026-11-17-r2-rikstoto.receipt.json"
+            meta = json.loads(receipt.read_bytes())
+            raw = original.read_bytes()
+            return meta, raw
         if "/sportssok/horse/" in uri:
             path = args.sources / (uri.rsplit("/", 1)[1] + ".html")
         else:
