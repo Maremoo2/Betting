@@ -1,5 +1,6 @@
 """006C runtime boundaries; no Google credentials, no network."""
 import hashlib
+from pathlib import Path
 
 import pytest
 
@@ -83,3 +84,10 @@ def test_auth_snapshot_rejects_nonempty_or_bad_formula(monkeypatch):
     with pytest.raises(ValueError, match="TEST_TARGET_NOT_EMPTY"):
         runtime.snapshot(book)
     assert fixture.calls == 0
+
+
+def test_collector_pin_matches_reviewed_source_import():
+    workflow = (Path(__file__).parents[1] / ".github/workflows/prewatch-test-runtime.yml").read_text()
+    assert runtime.COLLECTOR_CODE == "49f92418dae5b6891a373a39e373550aee74375f"
+    assert f"?ref={runtime.COLLECTOR_CODE}" in workflow
+    assert "9be132da564714e774a55564a47384dd5269186c" not in workflow
