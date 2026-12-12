@@ -71,6 +71,23 @@ def review_horse(horse, day, cutoff, load):
         if cells[0] in {"P", "N"} and re.search(r"\bPrøveløp\b", intro):
             report["excluded_trials"].append(evidence)
             continue
+        # A missing timing is not a scratch, a placing or a reason to silently
+        # replace a recent result with an older timed start. Keep the exact
+        # result/profile evidence for review; do not admit it as model input.
+        if cells[0] == "Tid ikke tatt":
+            missing = {"profile_row": row, "result": meta, "placing": None,
+                       "official_status": cells[0], "official_km_time_raw": cells[5],
+                       "km_time": None, "race_context": intro,
+                       "participation_status": "REVIEW_REQUIRED"}
+            report["missing_time_result"] = missing
+            if (int(cells[3]) != int(row["distance_raw"].split("/")[-1])
+                    or "".join(cells[5].split()) != "".join(row["km_time_raw"].split())
+                    or not re.fullmatch(r"nc(?:[ag]{1,2})?", "".join(cells[5].split()))
+                    or row["placing_raw"] not in {"-", "0", "Tid ikke tatt"}):
+                report["blocker"] = "DNT_MISSING_TIME_PROFILE_CONFLICT"
+            else:
+                report["blocker"] = "DNT_MISSING_TIME_PARTICIPATION_REVIEW_REQUIRED"
+            return report
         if (not (cells[0].isdigit() or cells[0] in {"Disk. galopp", "Brutt løp"})
                 or int(cells[3]) != int(row["distance_raw"].split("/")[-1])
                 or "".join(cells[5].split()) != "".join(row["km_time_raw"].split())
