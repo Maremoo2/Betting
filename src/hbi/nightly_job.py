@@ -35,7 +35,9 @@ def main() -> None:
         store.apply_migrations(MIGRATIONS)
 
     client = RikstotoClient()
-    settlement = settle_open_shadow_tickets(store, client=client)
+    settlement = settle_open_shadow_tickets(
+        store, client=client, allow_verified_no_auto_g1=True,
+    )
     report_date = datetime.now(UTC).astimezone(OSLO).date() - timedelta(days=1)
     report = build_daily_report(store, report_date)
     observatory = build_research_observatory(
