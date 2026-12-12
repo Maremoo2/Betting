@@ -59,3 +59,34 @@ def test_unbound_rows_are_not_silently_dropped(monkeypatch):
     report = run_review(monkeypatch, [], unbound=[{"raw_cells": ["Årjäng"]}])
     assert report["blocker"] == "INDEPENDENT_UNBOUND_HISTORY_REVIEW_REQUIRED"
     assert not report["actual_starts"]
+
+
+def test_untimed_actual_start_has_no_verified_placing_or_kilometre_time(monkeypatch):
+    rows = [("6", "nc ag", "Tid ikke tatt", ""), *[("1", "30,0", "1", "")] * 4]
+    result = run_review(monkeypatch, rows)
+    assert result["blocker"] is None
+    first = result["actual_starts"][0]
+    assert first["result_status"] == "UNTIMED_START"
+    assert first["placing"] is None
+    assert first["profile_row"]["placing_raw"] == "6"
+    assert first["km_time_status"] == "NOT_REPORTED"
+
+
+@pytest.mark.parametrize(("placing", "km"), [("-", "nc a"), ("3", "32,1"), ("3", "STR")])
+def test_untimed_label_alone_does_not_prove_start(monkeypatch, placing, km):
+    with pytest.raises(ValueError, match="DNT_RESULT_PROFILE_CONFLICT"):
+        run_review(monkeypatch, [(placing, km, "Tid ikke tatt", "")])
+
+
+@pytest.mark.parametrize(("day", "expected"), [
+    ("01.11.2026", None),
+    ("16.11.2026", "INDEPENDENT_UNBOUND_HISTORY_REVIEW_REQUIRED"),
+    ("18.11.2026", "INDEPENDENT_UNBOUND_HISTORY_REVIEW_REQUIRED"),
+    ("32.11.2026", "INDEPENDENT_UNBOUND_HISTORY_REVIEW_REQUIRED"),
+])
+def test_unbound_record_only_ignored_if_strictly_older_than_five_resolved_starts(
+    monkeypatch, day, expected,
+):
+    reviewed = run_review(monkeypatch, [("1", "30,0", "1", "")] * 5,
+                          unbound=[{"raw_cells": ["", "Leangen", day]}])
+    assert reviewed["blocker"] == expected
