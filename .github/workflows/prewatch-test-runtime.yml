@@ -49,7 +49,7 @@ jobs:
           mkdir -p "$dir"
           touch "$dir/__init__.py"
           for module in prewatch_ready prewatch_ledger_reader prewatch_ready_integration prewatch_release_readback prewatch_shadow_mailbox; do
-            gh api "repos/Maremoo2/rikstoto-program-collector/contents/collector/$module.py?ref=9be132da564714e774a55564a47384dd5269186c" --jq '.content' | base64 -d > "$dir/$module.py"
+            gh api "repos/Maremoo2/rikstoto-program-collector/contents/collector/$module.py?ref=49f92418dae5b6891a373a39e373550aee74375f" --jq '.content' | base64 -d > "$dir/$module.py"
             test -s "$dir/$module.py"
           done
       - name: Verify configured TEST identity and separate reader
