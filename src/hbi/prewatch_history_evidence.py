@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import html
 import re
-from datetime import datetime
+from datetime import date, datetime
 from urllib.parse import urldefrag
 
 from .history_source_verification import checked_source, dnt_result_row, inspect_dnt_profile_history
@@ -17,6 +17,18 @@ from .provider_capability import name_key
 
 def source_key(uri: str) -> str:
     return hashlib.sha256(uri.encode()).hexdigest()
+
+
+def _unbound_date(row):
+    """Read only a documented calendar date from the existing DNT column."""
+    try:
+        raw = row["raw_cells"][2]
+        if not re.fullmatch(r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}", raw):
+            return None
+        day, month, year = raw.split(".")
+        return date.fromisoformat(f"{year}-{month}-{day}").isoformat()
+    except (IndexError, KeyError, TypeError, ValueError):
+        return None
 
 
 def review_horse(horse, day, cutoff, load):
@@ -37,9 +49,11 @@ def review_horse(horse, day, cutoff, load):
 
     report = {"registration": registration, "horse": name, "profile": profile_source[0],
               "actual_starts": [], "excluded_scratches": [], "excluded_trials": [], "blocker": None}
-    if profile["unbound_rows"]:
+    unbound = [_unbound_date(row) for row in profile["unbound_rows"]]
+    if None in unbound:
         report["blocker"] = "INDEPENDENT_UNBOUND_HISTORY_REVIEW_REQUIRED"
         return report
+    latest_unbound = max(unbound, default=None)
     if profile["current_or_future_excluded"] and any(
         row["date"] == day and row["km_time_raw"] not in ("", "STR")
         for row in profile["current_or_future_excluded"]
@@ -50,6 +64,9 @@ def review_horse(horse, day, cutoff, load):
     prior = profile["prior_race_excerpts"]
     days = [row["date"] for row in prior]
     for row in prior:
+        if latest_unbound is not None and row["date"] <= latest_unbound:
+            report["blocker"] = "INDEPENDENT_UNBOUND_HISTORY_REVIEW_REQUIRED"
+            return report
         if days.count(row["date"]) > 1:
             report["blocker"] = "DNT_SAME_DATE_START_ORDER_UNVERIFIED"
             return report
@@ -71,17 +88,29 @@ def review_horse(horse, day, cutoff, load):
         if cells[0] in {"P", "N"} and re.search(r"\bPrøveløp\b", intro):
             report["excluded_trials"].append(evidence)
             continue
-        if (not (cells[0].isdigit() or cells[0] in {"Disk. galopp", "Brutt løp"})
-                or int(cells[3]) != int(row["distance_raw"].split("/")[-1])
-                or "".join(cells[5].split()) != "".join(row["km_time_raw"].split())
-                or not cells[5] or cells[0] == "Strøket"
-                or (cells[0] != row["placing_raw"] and
-                    (row["placing_raw"], cells[0]) not in {("-", "0"), ("-", "Disk. galopp"), ("-", "Brutt løp")})):
+        official_time = "".join(cells[5].split())
+        untimed = (cells[0] == "Tid ikke tatt" and official_time in {"nca", "ncag"}
+                   and row["placing_raw"].isdigit())
+        known_result = cells[0].isdigit() or cells[0] in {"Disk. galopp", "Brutt løp"}
+        placing_matches = (cells[0] == row["placing_raw"] or
+                           (row["placing_raw"], cells[0]) in {
+                               ("-", "0"), ("-", "Disk. galopp"), ("-", "Brutt løp"),
+                           })
+        if (int(cells[3]) != int(row["distance_raw"].split("/")[-1])
+                or official_time != "".join(row["km_time_raw"].split())
+                or not official_time or not (untimed or (known_result and placing_matches))):
             raise ValueError("DNT_RESULT_PROFILE_CONFLICT")
+        if untimed:
+            # The result page confirms participation but reports an untimed
+            # status in the place column. Keep the profile place as raw evidence.
+            evidence.update(placing=None, result_status="UNTIMED_START", km_time_status="NOT_REPORTED")
         report["actual_starts"].append(evidence)
         if len(report["actual_starts"]) == 5:
             return report
-    report["blocker"] = "INDEPENDENT_SHORT_HISTORY_REVIEW_REQUIRED"
+    report["blocker"] = (
+        "INDEPENDENT_UNBOUND_HISTORY_REVIEW_REQUIRED" if unbound
+        else "INDEPENDENT_SHORT_HISTORY_REVIEW_REQUIRED"
+    )
     return report
 
 def review_bridge(bridge, race_id, load, *, clock):
