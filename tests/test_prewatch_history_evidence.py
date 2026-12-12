@@ -59,3 +59,30 @@ def test_unbound_rows_are_not_silently_dropped(monkeypatch):
     report = run_review(monkeypatch, [], unbound=[{"raw_cells": ["Årjäng"]}])
     assert report["blocker"] == "INDEPENDENT_UNBOUND_HISTORY_REVIEW_REQUIRED"
     assert not report["actual_starts"]
+
+def test_missing_time_is_preserved_and_not_replaced_by_older_start(monkeypatch):
+    report = run_review(monkeypatch, [
+        ("1", "30,0", "1", ""),
+        ("-", "nc a", "Tid ikke tatt", "DNTS UNGHESTSERIE"),
+        *[("1", "30,0", "1", "")] * 5,
+    ])
+    assert report["blocker"] == "DNT_MISSING_TIME_PARTICIPATION_REVIEW_REQUIRED"
+    assert len(report["actual_starts"]) == 1
+    missing = report["missing_time_result"]
+    assert missing["official_status"] == "Tid ikke tatt"
+    assert missing["official_km_time_raw"] == "nc a"
+    assert missing["km_time"] is None and missing["placing"] is None
+    assert missing["participation_status"] == "REVIEW_REQUIRED"
+    assert not report["excluded_scratches"] and not report["excluded_trials"]
+
+
+def test_missing_time_with_non_nc_code_remains_conflicting(monkeypatch):
+    report = run_review(monkeypatch, [("-", "19,1", "Tid ikke tatt", "")])
+    assert report["blocker"] == "DNT_MISSING_TIME_PROFILE_CONFLICT"
+    assert not report["actual_starts"]
+
+
+def test_missing_time_in_qualification_is_not_automatically_an_actual_start(monkeypatch):
+    report = run_review(monkeypatch, [("-", "nc", "Tid ikke tatt", "Mønstringsløp")])
+    assert report["blocker"] == "DNT_MISSING_TIME_PARTICIPATION_REVIEW_REQUIRED"
+    assert not report["actual_starts"]
