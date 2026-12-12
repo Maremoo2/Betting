@@ -1,4 +1,6 @@
 """Regression tests for fail-closed full-field history review."""
+import hashlib
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -62,14 +64,41 @@ def test_unbound_rows_are_not_silently_dropped(monkeypatch):
 
 
 def test_untimed_actual_start_has_no_verified_placing_or_kilometre_time(monkeypatch):
+    monkeypatch.setattr(evidence, "_corroborate_untimed", lambda *args: {"sha256": "verified"})
     rows = [("6", "nc ag", "Tid ikke tatt", ""), *[("1", "30,0", "1", "")] * 4]
     result = run_review(monkeypatch, rows)
     assert result["blocker"] is None
     first = result["actual_starts"][0]
     assert first["result_status"] == "UNTIMED_START"
     assert first["placing"] is None
+    assert first["km_time"] is None
     assert first["profile_row"]["placing_raw"] == "6"
     assert first["km_time_status"] == "NOT_REPORTED"
+
+
+def test_untimed_start_rejects_unbound_race(monkeypatch):
+    with pytest.raises(ValueError, match="UNTIMED_RACE_SCOPE_UNVERIFIED"):
+        run_review(monkeypatch, [("6", "nc ag", "Tid ikke tatt", "")])
+
+
+@pytest.mark.parametrize("registration", [HORSE["horseRegistrationNumber"], "578001020180641"])
+def test_untimed_rikstoto_requires_same_ueln(registration):
+    row = {"official_race_uri": "https://www.travsport.no/travbaner/forus-travbane/results/2026-11-17#race-2",
+           "date": "2026-11-17", "race_number": 2, "historical_program_number_raw": "5",
+           "distance_raw": "5/2040", "km_time_raw": "nc ag", "placing_raw": "6"}
+    raw = json.dumps({"success": True, "result": {"isComplete": True, "startTime": "2026-11-17T19:00:00",
+        "results": [{"startNumber": 5, "horseRegistrationNumber": registration, "horseName": HORSE["horseName"],
+                     "distance": 2040, "kmTime": "nc ag", "place": 6}]}}).encode()
+
+    def load(uri):
+        return {"url": uri, "final_url": uri, "status": 200, "bytes": len(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(), "observed_at": "2026-12-12T09:40:22+00:00"}, raw
+
+    if registration == HORSE["horseRegistrationNumber"]:
+        assert evidence._corroborate_untimed(row, "", registration, HORSE["horseName"], CUTOFF, load)
+    else:
+        with pytest.raises(ValueError, match="UNTIMED_CORROBORATION_RESULT_CONFLICT"):
+            evidence._corroborate_untimed(row, "", HORSE["horseRegistrationNumber"], HORSE["horseName"], CUTOFF, load)
 
 
 @pytest.mark.parametrize(("placing", "km"), [("-", "nc a"), ("3", "32,1"), ("3", "STR")])

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import json
 import re
 from datetime import date, datetime
 from urllib.parse import urldefrag
@@ -29,6 +30,37 @@ def _unbound_date(row):
         return date.fromisoformat(f"{year}-{month}-{day}").isoformat()
     except (IndexError, KeyError, TypeError, ValueError):
         return None
+
+
+def _corroborate_untimed(row, intro, registration, name, cutoff, load):
+    uri, _ = urldefrag(row["official_race_uri"])
+    if (uri != f"https://www.travsport.no/travbaner/forus-travbane/results/{row['date']}"
+            or re.search(r"\b(?:prøveløp|mønstringsløp)\b", intro, re.IGNORECASE)):
+        raise ValueError("UNTIMED_RACE_SCOPE_UNVERIFIED")
+    uri = ("https://www.rikstoto.no/api/results/raceDays/"
+           f"FO_NR_{row['date']}/{row['race_number']}/completeresults")
+    meta, raw = checked_source(load(uri))
+    if (meta["url"] != uri or meta["final_url"] != uri
+            or datetime.fromisoformat(meta["observed_at"]) >= cutoff):
+        raise ValueError("UNTIMED_CORROBORATION_SOURCE_OR_CLOCK_CONFLICT")
+    envelope = json.loads(raw)
+    result = envelope.get("result") or {}
+    if (envelope.get("success") is not True or result.get("isComplete") is not True
+            or str(result.get("startTime"))[:10] != row["date"]):
+        raise ValueError("UNTIMED_CORROBORATION_RESULT_INCOMPLETE")
+    number = int(row["historical_program_number_raw"])
+    matches = [r for r in result["results"] if r.get("startNumber") == number
+               or r.get("horseRegistrationNumber") == registration]
+    if len(matches) != 1:
+        raise ValueError("UNTIMED_CORROBORATION_IDENTITY_CONFLICT")
+    match = matches[0]
+    if (match.get("startNumber") != number or match.get("horseRegistrationNumber") != registration
+            or name_key(match.get("horseName")) != name_key(name)
+            or match.get("distance") != int(row["distance_raw"].split("/")[-1])
+            or "".join(str(match.get("kmTime") or "").split()) != "".join(row["km_time_raw"].split())
+            or match.get("place") != int(row["placing_raw"]) or match["place"] <= 0):
+        raise ValueError("UNTIMED_CORROBORATION_RESULT_CONFLICT")
+    return meta
 
 
 def review_horse(horse, day, cutoff, load):
@@ -101,9 +133,9 @@ def review_horse(horse, day, cutoff, load):
                 or not official_time or not (untimed or (known_result and placing_matches))):
             raise ValueError("DNT_RESULT_PROFILE_CONFLICT")
         if untimed:
-            # The result page confirms participation but reports an untimed
-            # status in the place column. Keep the profile place as raw evidence.
-            evidence.update(placing=None, result_status="UNTIMED_START", km_time_status="NOT_REPORTED")
+            corroboration = _corroborate_untimed(row, intro, registration, name, cutoff, load)
+            evidence.update(placing=None, km_time=None, result_status="UNTIMED_START",
+                            km_time_status="NOT_REPORTED", rikstoto_result=corroboration)
         report["actual_starts"].append(evidence)
         if len(report["actual_starts"]) == 5:
             return report
@@ -115,7 +147,6 @@ def review_horse(horse, day, cutoff, load):
 
 def review_bridge(bridge, race_id, load, *, clock):
     """Verify the selected original and aggregate results without granting authority."""
-    import json
     from datetime import timedelta
 
     from .cloud_run002_import import OriginalArchive, prepare_source
