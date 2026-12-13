@@ -105,8 +105,8 @@ def test_unbound_record_only_ignored_if_strictly_older_than_five_resolved_starts
                           unbound=[{"raw_cells": ["", "Leangen", day]}])
     assert reviewed["blocker"] == expected
 
-def participation_fixture(monkeypatch, *, registration=HORSE["horseRegistrationNumber"]):
-    raw = json.dumps({"success": True, "result": {"startMethod": "A", "startTime": "2026-11-20T19:00:00",
+def participation_fixture(monkeypatch, *, registration=HORSE["horseRegistrationNumber"], complete=True):
+    raw = json.dumps({"success": True, "result": {"isComplete": complete, "startMethod": "A", "startTime": "2026-11-20T19:00:00",
         "results": [{"startNumber": 1, "horseRegistrationNumber": registration,
                      "horseName": HORSE["horseName"], "place": 6, "distance": 2040, "kmTime": "nc ag"}]}}).encode()
     checksum = hashlib.sha256(raw).hexdigest()
@@ -139,3 +139,9 @@ def test_untimed_original_bytes_match_independent_pin(monkeypatch):
     with pytest.raises(ValueError, match="DNT_UNTIMED_PARTICIPATION_ORIGINAL_CONFLICT"):
         run_review(monkeypatch, [("6", "nc ag", "Tid ikke tatt", "Autostart")],
                    participation=(meta, raw+b" "))
+
+
+def test_untimed_original_requires_complete_result(monkeypatch):
+    source = participation_fixture(monkeypatch, complete=False)
+    with pytest.raises(ValueError, match="DNT_UNTIMED_PARTICIPATION_RACE_CONFLICT"):
+        run_review(monkeypatch, [("6", "nc ag", "Tid ikke tatt", "Autostart")], participation=source)

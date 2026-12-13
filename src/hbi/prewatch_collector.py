@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,13 +12,44 @@ from time import monotonic, sleep
 from zoneinfo import ZoneInfo
 
 from .cloud_run001_archive import audit_release
-from .collector_handoff import SOURCE_REPO, select_collector_run
+from .cloud_run002_import import is_no_se_physical_trot
+from .collector_handoff import SOURCE_REPO, OriginalArchive, select_collector_run
 from .prewatch_terminal import classify_collector_scope
 
 WAIT_SECONDS = 600
 POLL_SECONDS = 30
 STALE = "COLLECTOR_ARCHIVE_STALE_OR_WRONG_DAY"
 MISSING = "COLLECTOR_SAME_DAY_ORIGINAL_UNAVAILABLE"
+
+
+def exclude_out_of_scope_races(report: dict, meetings: list[dict]) -> None:
+    eligible, excluded = set(), set()
+    for meeting in meetings:
+        meeting_id = meeting.get("meeting_id")
+        numbers = meeting.get("race_numbers")
+        if not isinstance(meeting_id, str) or not isinstance(numbers, list):
+            continue
+        race_ids = {f"RIKSTOTO:{meeting_id}:{number}" for number in numbers if type(number) is int}
+        listed = meeting.get("listing_source")
+        country = listed.get("country") if isinstance(listed, dict) else None
+        multi_track = meeting.get("is_multi_track_product")
+        if (isinstance(listed, dict) and listed.get("meeting_id") == meeting_id
+                and meeting.get("source_date") == report["date_oslo"]
+                and (multi_track is True or (multi_track is False
+                     and isinstance(country, str) and re.fullmatch(r"[A-Z]{2}", country)
+                     and listed.get("sport_type") in {"T", "G"}
+                     and not is_no_se_physical_trot(meeting)))):
+            excluded.update(race_ids)
+        else:
+            eligible.update(race_ids)
+    outside = excluded - eligible
+    for row in report["records"]:
+        if row["race_id"] in outside:
+            row.update(terminal_status="OUTSIDE_NO_SE_PHYSICAL_SCOPE", source_ready=False)
+    if report["scope"]:
+        report["scope"] = [race_id for race_id in report["scope"] if race_id not in outside]
+        if not report["scope"]:
+            report.update(terminal_status="BLOCKED", reason="COLLECTOR_NO_UPCOMING_NO_SE_PHYSICAL_RACES")
 
 
 def verify_publication(root: Path, day: str, *, clock):
@@ -32,6 +64,12 @@ def verify_publication(root: Path, day: str, *, clock):
     index = json.loads((root / "prewatch_feed/index.json").read_bytes())
     now = clock()
     report = classify_collector_scope(index, day=day, run_id=receipt["run_id"], now=now)
+    if report["records"]:
+        source = OriginalArchive(archive)
+        try:
+            exclude_out_of_scope_races(report, source.manifest["meetings"])
+        finally:
+            source.zipped.close()
     observed = report["observed_at_utc"]
     if report["reason"] == STALE:
         # The classifier has already validated the date, run ID and clock.

@@ -55,15 +55,18 @@ def _untimed_participation(row, method, intro, registration, name, cutoff, load)
         raise ValueError("DNT_UNTIMED_PARTICIPATION_ORIGINAL_CONFLICT")
     payload = json.loads(raw)
     result = payload["result"]
-    if (payload["success"] is not True or result["startMethod"] != "A"
+    if (payload["success"] is not True or result.get("isComplete") is not True
+            or result["startMethod"] != "A"
             or result["startTime"][:10] != row["date"]):
         raise ValueError("DNT_UNTIMED_PARTICIPATION_RACE_CONFLICT")
     number = int(row["historical_program_number_raw"])
-    match = [r for r in result["results"] if r["startNumber"] == number]
+    match = [r for r in result["results"] if r.get("startNumber") == number
+             or r.get("horseRegistrationNumber") == registration]
     if len(match) != 1:
         raise ValueError("DNT_UNTIMED_PARTICIPATION_FIELD_CONFLICT")
     member = match[0]
-    if (member["horseRegistrationNumber"] != registration or name_key(member["horseName"]) != name_key(name)
+    if (member["startNumber"] != number or member["horseRegistrationNumber"] != registration
+            or name_key(member["horseName"]) != name_key(name)
             or type(member["place"]) is not int or member["place"] <= 0
             or str(member["place"]) != row["placing_raw"]
             or member["distance"] != int(row["distance_raw"].split("/")[-1])
@@ -149,7 +152,8 @@ def review_horse(horse, day, cutoff, load):
                 report["missing_time_result"] = dict(evidence, participation_status="REVIEW_REQUIRED")
                 report["blocker"] = blocker
                 return report
-            evidence.update(result_status="UNTIMED_START", participation_source=participation)
+            evidence.update(result_status="UNTIMED_START", participation_source=participation,
+                            rikstoto_result=participation)
         else:
             known_result = cells[0].isdigit() or cells[0] in {"Disk. galopp", "Brutt løp"}
             placing_matches = (cells[0] == row["placing_raw"] or

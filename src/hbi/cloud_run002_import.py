@@ -91,6 +91,12 @@ def _time(day: str, raw: object) -> datetime:
     return local.astimezone(UTC)
 
 
+def is_no_se_physical_trot(meeting: dict) -> bool:
+    listed = meeting.get("listing_source") or {}
+    return (listed.get("country") in COUNTRIES and listed.get("sport_type") == "T"
+            and meeting.get("is_multi_track_product") is False)
+
+
 def prepare_source(
     archive: Path, checksum: Path, *, date_oslo: str | None = None,
     race_ids: list[str] | None = None,
@@ -150,8 +156,7 @@ def prepare_source(
         if not isinstance(meeting, dict):
             raise TypeError("COLLECTOR_INVALID_MEETING")
         listed = meeting.get("listing_source") or {}
-        if (listed.get("country") not in COUNTRIES or listed.get("sport_type") != "T"
-                or meeting.get("is_multi_track_product") is not False):
+        if not is_no_se_physical_trot(meeting):
             if reviewed_scope:
                 excluded_meetings.append({"meeting_id": meeting.get("meeting_id"),
                                           "reason": "OUTSIDE_NO_SE_PHYSICAL_SCOPE",
