@@ -11,13 +11,33 @@ from time import monotonic, sleep
 from zoneinfo import ZoneInfo
 
 from .cloud_run001_archive import audit_release
-from .collector_handoff import SOURCE_REPO, select_collector_run
+from .cloud_run002_import import is_no_se_physical_trot
+from .collector_handoff import SOURCE_REPO, OriginalArchive, select_collector_run
 from .prewatch_terminal import classify_collector_scope
 
 WAIT_SECONDS = 600
 POLL_SECONDS = 30
 STALE = "COLLECTOR_ARCHIVE_STALE_OR_WRONG_DAY"
 MISSING = "COLLECTOR_SAME_DAY_ORIGINAL_UNAVAILABLE"
+
+
+def exclude_out_of_scope_races(report: dict, meetings: list[dict]) -> None:
+    eligible, excluded = set(), set()
+    for meeting in meetings:
+        meeting_id = meeting.get("meeting_id")
+        numbers = meeting.get("race_numbers")
+        if not isinstance(meeting_id, str) or not isinstance(numbers, list):
+            continue
+        target = eligible if is_no_se_physical_trot(meeting) else excluded
+        target.update(f"RIKSTOTO:{meeting_id}:{number}" for number in numbers if type(number) is int)
+    outside = excluded - eligible
+    for row in report["records"]:
+        if row["race_id"] in outside:
+            row.update(terminal_status="OUTSIDE_NO_SE_PHYSICAL_SCOPE", source_ready=False)
+    if report["scope"]:
+        report["scope"] = [race_id for race_id in report["scope"] if race_id not in outside]
+        if not report["scope"]:
+            report.update(terminal_status="BLOCKED", reason="COLLECTOR_NO_UPCOMING_NO_SE_PHYSICAL_RACES")
 
 
 def verify_publication(root: Path, day: str, *, clock):
@@ -32,6 +52,8 @@ def verify_publication(root: Path, day: str, *, clock):
     index = json.loads((root / "prewatch_feed/index.json").read_bytes())
     now = clock()
     report = classify_collector_scope(index, day=day, run_id=receipt["run_id"], now=now)
+    if report["records"]:
+        exclude_out_of_scope_races(report, OriginalArchive(archive).manifest["meetings"])
     observed = report["observed_at_utc"]
     if report["reason"] == STALE:
         # The classifier has already validated the date, run ID and clock.
