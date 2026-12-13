@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .admission_ingress import load_reviewed_evidence
 from .cloud_run002_import import import_source
 from .cloud_run003_model import assess_and_run
 from .cloud_run004_enrichment import enrich_imported
@@ -109,7 +110,10 @@ def run_once(*, db_path: str, mode: str) -> RunAudit:
                 max_live_races=int(os.environ.get("HBI_COLLECTOR_ENRICH_MAX_LIVE_RACES", "5")),
             )
         if os.environ.get("HBI_COLLECTOR_MODEL_PREFLIGHT") == "1":
-            assessment = assess_and_run(store, result["records"])
+            evidence_path = os.environ.get("HBI_COLLECTOR_REVIEWED_EVIDENCE_BUNDLE")
+            evidence = (load_reviewed_evidence(Path(evidence_path), store, result["records"], now=datetime.now(UTC))
+                        if evidence_path else {})
+            assessment = assess_and_run(store, result["records"], **evidence)
             audit.model_ready_races = int(assessment["model_input_complete"])
             audit.collector_model_report = assessment
         if scope_report is not None:
