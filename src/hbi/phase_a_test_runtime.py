@@ -213,6 +213,9 @@ def verified_release_receipt(producer_id, producer_sha, run_id, index, archive, 
     require(re.fullmatch(r"[0-9]{1,20}", producer_id or "")
             and re.fullmatch(r"[a-f0-9]{40}", producer_sha or ""),
             "RECEIPT_PRODUCER_PIN_REQUIRED")
+    repository = json.loads(gh_bytes(f"repos/{SOURCE_REPO}"))
+    require(repository.get("id") == SOURCE_ID and repository.get("private") is True
+            and repository.get("visibility") == "private", "RECEIPT_PRODUCER_NOT_PRIVATE")
     base = f"repos/{SOURCE_REPO}/actions"
     run = json.loads(gh_bytes(f"{base}/runs/{producer_id}"))
     require(

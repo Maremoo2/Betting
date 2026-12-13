@@ -100,6 +100,7 @@ def test_collector_pin_matches_reviewed_source_import():
     ("fault", "reason"),
     [
         (None, None),
+        ("public", "RECEIPT_PRODUCER_NOT_PRIVATE"),
         ("producer", "RECEIPT_PRODUCER_NOT_APPROVED"),
         ("bytes", "RECEIPT_ARTIFACT_HASH_MISMATCH"),
         ("source", "RECEIPT_SOURCE_BINDING_INVALID"),
@@ -177,6 +178,10 @@ def test_receipt_artifact_provenance(monkeypatch, tmp_path, fault, reason):
     }
     base = f"repos/{runtime.SOURCE_REPO}/actions"
     responses = {
+        f"repos/{runtime.SOURCE_REPO}": json.dumps({
+            "id": runtime.SOURCE_ID, "private": fault != "public",
+            "visibility": "public" if fault == "public" else "private",
+        }).encode(),
         f"{base}/runs/99": json.dumps(run).encode(),
         f"{base}/runs/99/artifacts?per_page=100": json.dumps(
             {"total_count": 1, "artifacts": [a]}
