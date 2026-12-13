@@ -42,6 +42,9 @@ jobs:
           python-version: "3.12"
       - name: Install existing Sheets transport
         run: pip install -e ".[sheets]"
+      - name: Install receipt authentication support
+        if: inputs.mode != 'auth_only'
+        run: pip install 'cryptography>=42,<49'
       - name: Load reviewed Collector modules (source modes)
         if: inputs.mode != 'auth_only'
         env:
@@ -102,6 +105,7 @@ jobs:
           COLLECTOR_RUN_ID: ${{ inputs.collector_run_id }}
           RECEIPT_PRODUCER_RUN_ID: ${{ inputs.receipt_producer_run_id }}
           PREWATCH_TEST_RECEIPT_PRODUCER_SHA: ${{ vars.PREWATCH_TEST_RECEIPT_PRODUCER_SHA }}
+          PREWATCH_TEST_RECEIPT_KEY: ${{ secrets.PREWATCH_TEST_RECEIPT_KEY }}
           GH_TOKEN: ${{ secrets.PREWATCH_TEST_COLLECTOR_TOKEN }}
           PREWATCH_TEST_SPREADSHEET_ID: ${{ secrets.PREWATCH_TEST_SPREADSHEET_ID }}
           PREWATCH_TEST_ACCESS_TOKEN: ${{ steps.test_auth.outputs.access_token }}

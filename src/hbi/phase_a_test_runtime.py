@@ -7,6 +7,8 @@ positive writer route until that contract is satisfied and independently reviewe
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import hashlib
 import io
 import json
@@ -209,13 +211,25 @@ def verified_bridge(run_id, root, *, source_sha=COLLECTOR_CODE):
     return feed, archives[0], assets / "release_notes.md", aid, a["digest"]
 
 
-def verified_release_receipt(producer_id, producer_sha, run_id, index, archive, *, clock):
+def receipt_cipher(encoded_key):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    try:
+        key = base64.b64decode(encoded_key or "", validate=True)
+    except (ValueError, binascii.Error):
+        key = b""
+    require(len(key) == 32, "RECEIPT_TEST_KEY_MISSING_OR_INVALID")
+    return AESGCM(key)
+
+
+def verified_release_receipt(producer_id, producer_sha, run_id, index, archive, *, clock, cipher):
+    from cryptography.exceptions import InvalidTag
+
     require(re.fullmatch(r"[0-9]{1,20}", producer_id or "")
             and re.fullmatch(r"[a-f0-9]{40}", producer_sha or ""),
             "RECEIPT_PRODUCER_PIN_REQUIRED")
     repository = json.loads(gh_bytes(f"repos/{SOURCE_REPO}"))
-    require(repository.get("id") == SOURCE_ID and repository.get("private") is True
-            and repository.get("visibility") == "private", "RECEIPT_PRODUCER_NOT_PRIVATE")
+    require(repository.get("id") == SOURCE_ID, "RECEIPT_PRODUCER_NOT_APPROVED")
     base = f"repos/{SOURCE_REPO}/actions"
     run = json.loads(gh_bytes(f"{base}/runs/{producer_id}"))
     require(
@@ -249,9 +263,15 @@ def verified_release_receipt(producer_id, producer_sha, run_id, index, archive, 
             "RECEIPT_ARTIFACT_HASH_MISMATCH")
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         entries = z.infolist()
-        require(len(entries) == 1 and entries[0].filename == "prewatch-release-receipt.json"
-                and 0 < entries[0].file_size <= 100000, "RECEIPT_ARTIFACT_LAYOUT_INVALID")
-        receipt = json.loads(z.read(entries[0]))
+        require(len(entries) == 1 and entries[0].filename == "prewatch-release-receipt.b64"
+                and 0 < entries[0].file_size <= 133372, "RECEIPT_ARTIFACT_LAYOUT_INVALID")
+        sealed = z.read(entries[0])
+    context = f"prewatch-release-receipt-v1:{SOURCE_ID}:{producer_sha}:{producer_id}:{run_id}".encode("ascii")
+    try:
+        encrypted = base64.b64decode(sealed, validate=True)
+        receipt = json.loads(cipher.decrypt(encrypted[:12], encrypted[12:], context))
+    except (ValueError, binascii.Error, InvalidTag):
+        raise ValueError("RECEIPT_AUTHENTICATION_FAILED") from None
     require(
         receipt.get("schema") == "prewatch_release_receipt_v1"
         and receipt.get("repository_id") == SOURCE_ID
@@ -280,14 +300,14 @@ def verified_release_receipt(producer_id, producer_sha, run_id, index, archive, 
     return receipt, aid, a["digest"]
 
 
-def verified_source(root, run_id, producer_id, producer_sha):
+def verified_source(root, run_id, producer_id, producer_sha, *, cipher):
     from collector.prewatch_ready_integration import verify_sources
 
     require(re.fullmatch(r"[a-f0-9]{40}", producer_sha or ""), "RECEIPT_PRODUCER_PIN_REQUIRED")
     feed, archive, notes, aid, sha = verified_bridge(run_id, root, source_sha=producer_sha)
     index = json.loads((feed / "index.json").read_bytes())
     receipt, receipt_aid, receipt_sha = verified_release_receipt(
-        producer_id, producer_sha, run_id, index, archive, clock=lambda: datetime.now(UTC),
+        producer_id, producer_sha, run_id, index, archive, clock=lambda: datetime.now(UTC), cipher=cipher,
     )
     ids = verify_sources(
         feed, archive, notes, receipt["records"], datetime.now(UTC), verified_receipt=True,
@@ -334,9 +354,14 @@ def run(mode, env):
             feed, archive, notes, index, receipt, ids, aid, sha, receipt_aid, receipt_sha = verified_source(
                 Path(folder), env.get("COLLECTOR_RUN_ID"), env.get("RECEIPT_PRODUCER_RUN_ID"),
                 env.get("PREWATCH_TEST_RECEIPT_PRODUCER_SHA"),
+                cipher=receipt_cipher(env.get("PREWATCH_TEST_RECEIPT_KEY")),
             )
             summary.update(collector_artifact_id=aid, collector_artifact_sha256=sha,
-                           receipt_artifact_id=receipt_aid, receipt_artifact_sha256=receipt_sha)
+                           receipt_artifact_id=receipt_aid, receipt_artifact_sha256=receipt_sha,
+                           receipt_age_seconds=(datetime.now(UTC) - writer.stamp(
+                               receipt["read_finished_utc"])).total_seconds(),
+                           archive_age_seconds=(datetime.now(UTC) - writer.stamp(
+                               index["snapshot_observed_utc"])).total_seconds())
             if mode == "negative_replay":
                 from collector.prewatch_ready import build_ready
 

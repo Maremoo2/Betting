@@ -1,4 +1,5 @@
 """006C runtime boundaries; no Google credentials, no network."""
+import base64
 import hashlib
 import io
 import json
@@ -100,7 +101,10 @@ def test_collector_pin_matches_reviewed_source_import():
     ("fault", "reason"),
     [
         (None, None),
-        ("public", "RECEIPT_PRODUCER_NOT_PRIVATE"),
+        ("wrong_key", "RECEIPT_AUTHENTICATION_FAILED"),
+        ("ciphertext", "RECEIPT_AUTHENTICATION_FAILED"),
+        ("context", "RECEIPT_AUTHENTICATION_FAILED"),
+        ("plaintext", "RECEIPT_ARTIFACT_LAYOUT_INVALID"),
         ("producer", "RECEIPT_PRODUCER_NOT_APPROVED"),
         ("bytes", "RECEIPT_ARTIFACT_HASH_MISMATCH"),
         ("source", "RECEIPT_SOURCE_BINDING_INVALID"),
@@ -157,9 +161,22 @@ def test_receipt_artifact_provenance(monkeypatch, tmp_path, fault, reason):
         receipt["collector_run_id"] = "97"
     if fault == "archive":
         receipt["records"][0]["assets"][0]["digest"] = "sha256:" + "b" * 64
+    key = base64.b64encode(b"a" * 32).decode()
+    cipher = runtime.receipt_cipher(key)
+    nonce = b"t" * 12
+    context_run = "97" if fault == "context" else "98"
+    context = f"prewatch-release-receipt-v1:{runtime.SOURCE_ID}:{sha}:99:{context_run}".encode()
+    encrypted = nonce + cipher.encrypt(nonce, json.dumps(receipt).encode(), context)
+    if fault == "ciphertext":
+        encrypted = encrypted[:-1] + bytes([encrypted[-1] ^ 1])
+    if fault == "wrong_key":
+        cipher = runtime.receipt_cipher(base64.b64encode(b"b" * 32))
     blob = io.BytesIO()
     with zipfile.ZipFile(blob, "w") as z:
-        z.writestr("prewatch-release-receipt.json", json.dumps(receipt))
+        if fault == "plaintext":
+            z.writestr("prewatch-release-receipt.json", json.dumps(receipt))
+        else:
+            z.writestr("prewatch-release-receipt.b64", base64.b64encode(encrypted))
     raw = blob.getvalue()
     a = {
         "id": 7,
@@ -179,8 +196,7 @@ def test_receipt_artifact_provenance(monkeypatch, tmp_path, fault, reason):
     base = f"repos/{runtime.SOURCE_REPO}/actions"
     responses = {
         f"repos/{runtime.SOURCE_REPO}": json.dumps({
-            "id": runtime.SOURCE_ID, "private": fault != "public",
-            "visibility": "public" if fault == "public" else "private",
+            "id": runtime.SOURCE_ID, "private": False, "visibility": "public",
         }).encode(),
         f"{base}/runs/99": json.dumps(run).encode(),
         f"{base}/runs/99/artifacts?per_page=100": json.dumps(
@@ -192,12 +208,17 @@ def test_receipt_artifact_provenance(monkeypatch, tmp_path, fault, reason):
     now = datetime(2026, 12, 13, 11, 4 if fault == "expired" else 1, tzinfo=UTC)
     if reason:
         with pytest.raises(ValueError, match=reason):
-            runtime.verified_release_receipt("99", sha, "98", index, archive, clock=lambda: now)
+            runtime.verified_release_receipt("99", sha, "98", index, archive, clock=lambda: now, cipher=cipher)
     else:
         assert runtime.verified_release_receipt(
-            "99", sha, "98", index, archive, clock=lambda: now
+            "99", sha, "98", index, archive, clock=lambda: now, cipher=cipher
         ) == (
             receipt,
             7,
             a["digest"],
         )
+
+@pytest.mark.parametrize("value", [None, "", "bad", base64.b64encode(b"x" * 31)])
+def test_receipt_requires_dedicated_key(value):
+    with pytest.raises(ValueError, match="RECEIPT_TEST_KEY_MISSING_OR_INVALID"):
+        runtime.receipt_cipher(value)
