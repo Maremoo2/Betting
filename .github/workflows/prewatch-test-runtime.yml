@@ -11,6 +11,10 @@ on:
         description: "Today's approved automatic Collector run (source modes only)"
         type: string
         required: false
+      receipt_producer_run_id:
+        description: "Approved Collector full_integration run that produced the receipt"
+        type: string
+        required: false
       approval:
         description: "Enter TEST_PREFLIGHT_ONLY"
         type: string
@@ -96,6 +100,8 @@ jobs:
           MODE: ${{ inputs.mode }}
           TEST_APPROVAL: ${{ inputs.approval }}
           COLLECTOR_RUN_ID: ${{ inputs.collector_run_id }}
+          RECEIPT_PRODUCER_RUN_ID: ${{ inputs.receipt_producer_run_id }}
+          PREWATCH_TEST_RECEIPT_PRODUCER_SHA: ${{ vars.PREWATCH_TEST_RECEIPT_PRODUCER_SHA }}
           GH_TOKEN: ${{ secrets.PREWATCH_TEST_COLLECTOR_TOKEN }}
           PREWATCH_TEST_SPREADSHEET_ID: ${{ secrets.PREWATCH_TEST_SPREADSHEET_ID }}
           PREWATCH_TEST_ACCESS_TOKEN: ${{ steps.test_auth.outputs.access_token }}

@@ -143,7 +143,7 @@ def gh_bytes(endpoint):
     ).stdout
 
 
-def verified_bridge(run_id, root):
+def verified_bridge(run_id, root, *, source_sha=COLLECTOR_CODE):
     from zoneinfo import ZoneInfo
 
     from .collector_handoff import select_collector_run
@@ -157,7 +157,7 @@ def verified_bridge(run_id, root):
         run.get("id") == int(run_id)
         and (run.get("repository") or {}).get("id") == SOURCE_ID
         and (run.get("head_repository") or {}).get("id") == SOURCE_ID
-        and run.get("head_sha") == COLLECTOR_CODE
+        and run.get("head_sha") == source_sha
         and select_collector_run([run], {today}, now) is not None,
         "COLLECTOR_RUN_NOT_APPROVED",
     )
@@ -174,7 +174,7 @@ def verified_bridge(run_id, root):
         and a.get("expired") is False and link.get("id") == int(run_id)
         and link.get("repository_id") == SOURCE_ID
         and link.get("head_repository_id") == SOURCE_ID
-        and link.get("head_branch") == "main" and link.get("head_sha") == COLLECTOR_CODE
+        and link.get("head_branch") == "main" and link.get("head_sha") == source_sha
         and re.fullmatch(r"sha256:[0-9a-f]{64}", a.get("digest") or ""),
         "COLLECTOR_BRIDGE_METADATA_INVALID",
     )
@@ -209,17 +209,87 @@ def verified_bridge(run_id, root):
     return feed, archives[0], assets / "release_notes.md", aid, a["digest"]
 
 
-def verified_source(root, run_id, diagnostic_run):
-    from collector import prewatch_release_readback as releases
+def verified_release_receipt(producer_id, producer_sha, run_id, index, archive, *, clock):
+    require(re.fullmatch(r"[0-9]{1,20}", producer_id or "")
+            and re.fullmatch(r"[a-f0-9]{40}", producer_sha or ""),
+            "RECEIPT_PRODUCER_PIN_REQUIRED")
+    base = f"repos/{SOURCE_REPO}/actions"
+    run = json.loads(gh_bytes(f"{base}/runs/{producer_id}"))
+    require(
+        run.get("id") == int(producer_id) and run.get("workflow_id") == 430277993
+        and run.get("path") == ".github/workflows/prewatch-ledger-read-diagnostic.yml"
+        and (run.get("repository") or {}).get("id") == SOURCE_ID
+        and (run.get("head_repository") or {}).get("id") == SOURCE_ID
+        and run.get("head_branch") == "main" and run.get("head_sha") == producer_sha
+        and run.get("event") == "workflow_dispatch" and run.get("run_attempt") == 1
+        and run.get("status") == "completed" and run.get("conclusion") == "success",
+        "RECEIPT_PRODUCER_NOT_APPROVED",
+    )
+    inventory = json.loads(gh_bytes(f"{base}/runs/{producer_id}/artifacts?per_page=100"))
+    items = inventory["artifacts"]
+    matches = [a for a in items if a.get("name") == "prewatch-release-receipt-v1"]
+    require(inventory["total_count"] == len(items) and len(matches) == 1,
+            "RECEIPT_ARTIFACT_NOT_UNIQUE")
+    a, = matches
+    link = a.get("workflow_run") or {}
+    aid, size = a.get("id"), a.get("size_in_bytes")
+    require(
+        type(aid) is int and aid > 0 and type(size) is int and 0 < size <= 131072
+        and a.get("expired") is False and link.get("id") == int(producer_id)
+        and link.get("repository_id") == SOURCE_ID and link.get("head_repository_id") == SOURCE_ID
+        and link.get("head_branch") == "main" and link.get("head_sha") == producer_sha
+        and re.fullmatch(r"sha256:[a-f0-9]{64}", a.get("digest") or ""),
+        "RECEIPT_ARTIFACT_METADATA_INVALID",
+    )
+    raw = gh_bytes(f"{base}/artifacts/{aid}/zip")
+    require(len(raw) == size and "sha256:" + hashlib.sha256(raw).hexdigest() == a["digest"],
+            "RECEIPT_ARTIFACT_HASH_MISMATCH")
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        entries = z.infolist()
+        require(len(entries) == 1 and entries[0].filename == "prewatch-release-receipt.json"
+                and 0 < entries[0].file_size <= 100000, "RECEIPT_ARTIFACT_LAYOUT_INVALID")
+        receipt = json.loads(z.read(entries[0]))
+    require(
+        receipt.get("schema") == "prewatch_release_receipt_v1"
+        and receipt.get("repository_id") == SOURCE_ID
+        and receipt.get("source_run_id") == index["run_id"]
+        and receipt.get("collector_run_id") == run_id
+        and receipt.get("diagnostic_run_id") == producer_id,
+        "RECEIPT_SOURCE_BINDING_INVALID",
+    )
+    start, finish = (writer.stamp(receipt[k]) for k in ("read_started_utc", "read_finished_utc"))
+    require(0 <= (finish - start).total_seconds() <= 240
+            and 0 <= (clock() - finish).total_seconds() <= 180
+            and writer.stamp(run["run_started_at"]) <= start
+            and finish <= writer.stamp(a["created_at"]),
+            "RECEIPT_STALE_OR_CLOCK_INVALID")
+    records = receipt.get("records")
+    require(isinstance(records, list) and 0 < len(records) <= 300, "RECEIPT_RECORDS_INVALID")
+    archives = [r for r in records if r.get("tag_name") == index["source_archive_tag"]]
+    require(len(archives) == 1 and writer.stamp(archives[0]["observed_utc"])
+            == writer.stamp(index["snapshot_observed_utc"])
+            and writer.stamp(archives[0]["observed_utc"]) <= start,
+            "RECEIPT_ARCHIVE_OBSERVATION_CONFLICT")
+    assets = [asset for asset in archives[0]["assets"] if asset.get("name") == archive.name]
+    require(len(assets) == 1
+            and assets[0].get("digest") == "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest(),
+            "RECEIPT_ARCHIVE_DIGEST_CONFLICT")
+    return receipt, aid, a["digest"]
+
+
+def verified_source(root, run_id, producer_id, producer_sha):
     from collector.prewatch_ready_integration import verify_sources
 
-    feed, archive, notes, aid, sha = verified_bridge(run_id, root)
+    require(re.fullmatch(r"[a-f0-9]{40}", producer_sha or ""), "RECEIPT_PRODUCER_PIN_REQUIRED")
+    feed, archive, notes, aid, sha = verified_bridge(run_id, root, source_sha=producer_sha)
     index = json.loads((feed / "index.json").read_bytes())
-    receipt = releases.readback(index, run_id, diagnostic_run)
+    receipt, receipt_aid, receipt_sha = verified_release_receipt(
+        producer_id, producer_sha, run_id, index, archive, clock=lambda: datetime.now(UTC),
+    )
     ids = verify_sources(
         feed, archive, notes, receipt["records"], datetime.now(UTC), verified_receipt=True,
     )
-    return feed, archive, notes, index, receipt, ids, aid, sha
+    return feed, archive, notes, index, receipt, ids, aid, sha, receipt_aid, receipt_sha
 
 
 def fresh_rechecks(packet, archive, index):
@@ -258,10 +328,12 @@ def run(mode, env):
     summary = {"status": status, "write_attempts": 0, "external_rows": 0}
     if mode != "auth_only":
         with tempfile.TemporaryDirectory(prefix="prewatch-test-") as folder:
-            feed, archive, notes, index, receipt, ids, aid, sha = verified_source(
-                Path(folder), env.get("COLLECTOR_RUN_ID"), env.get("GITHUB_RUN_ID"),
+            feed, archive, notes, index, receipt, ids, aid, sha, receipt_aid, receipt_sha = verified_source(
+                Path(folder), env.get("COLLECTOR_RUN_ID"), env.get("RECEIPT_PRODUCER_RUN_ID"),
+                env.get("PREWATCH_TEST_RECEIPT_PRODUCER_SHA"),
             )
-            summary.update({"collector_artifact_id": aid, "collector_artifact_sha256": sha})
+            summary.update(collector_artifact_id=aid, collector_artifact_sha256=sha,
+                           receipt_artifact_id=receipt_aid, receipt_artifact_sha256=receipt_sha)
             if mode == "negative_replay":
                 from collector.prewatch_ready import build_ready
 

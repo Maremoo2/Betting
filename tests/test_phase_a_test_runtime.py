@@ -1,5 +1,9 @@
 """006C runtime boundaries; no Google credentials, no network."""
 import hashlib
+import io
+import json
+import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -91,3 +95,104 @@ def test_collector_pin_matches_reviewed_source_import():
     assert runtime.COLLECTOR_CODE == "49f92418dae5b6891a373a39e373550aee74375f"
     assert f"?ref={runtime.COLLECTOR_CODE}" in workflow
     assert "9be132da564714e774a55564a47384dd5269186c" not in workflow
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        (None, None),
+        ("producer", "RECEIPT_PRODUCER_NOT_APPROVED"),
+        ("bytes", "RECEIPT_ARTIFACT_HASH_MISMATCH"),
+        ("source", "RECEIPT_SOURCE_BINDING_INVALID"),
+        ("expired", "RECEIPT_STALE_OR_CLOCK_INVALID"),
+        ("archive", "RECEIPT_ARCHIVE_DIGEST_CONFLICT"),
+        ("observation", "RECEIPT_ARCHIVE_OBSERVATION_CONFLICT"),
+    ],
+)
+def test_receipt_artifact_provenance(monkeypatch, tmp_path, fault, reason):
+    sha = "a" * 40
+    repo = {"id": runtime.SOURCE_ID}
+    run = {
+        "id": 99,
+        "workflow_id": 430277993,
+        "path": ".github/workflows/prewatch-ledger-read-diagnostic.yml",
+        "repository": repo,
+        "head_repository": repo,
+        "head_branch": "main",
+        "head_sha": sha,
+        "event": "workflow_dispatch",
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "success",
+        "run_started_at": "2026-12-13T11:00:00Z",
+    }
+    if fault == "producer":
+        run["workflow_id"] += 1
+    observed = "2026-12-13T10:59:00Z"
+    index = {
+        "run_id": "snapshot",
+        "snapshot_observed_utc": observed,
+        "source_archive_tag": "program-tag",
+    }
+    archive = tmp_path / "rikstoto-snapshot.zip"
+    archive.write_bytes(b"original collector archive")
+    archive_hash = hashlib.sha256(archive.read_bytes()).hexdigest()
+    receipt = {
+        "schema": "prewatch_release_receipt_v1",
+        "repository_id": runtime.SOURCE_ID,
+        "source_run_id": "snapshot",
+        "collector_run_id": "98",
+        "diagnostic_run_id": "99",
+        "read_started_utc": "2026-12-13T11:00:01Z",
+        "read_finished_utc": "2026-12-13T11:00:15Z",
+        "records": [
+            {
+                "tag_name": "program-tag",
+                "observed_utc": "2026-12-13T10:58:00Z" if fault == "observation" else observed,
+                "assets": [{"name": archive.name, "digest": "sha256:" + archive_hash}],
+            }
+        ],
+    }
+    if fault == "source":
+        receipt["collector_run_id"] = "97"
+    if fault == "archive":
+        receipt["records"][0]["assets"][0]["digest"] = "sha256:" + "b" * 64
+    blob = io.BytesIO()
+    with zipfile.ZipFile(blob, "w") as z:
+        z.writestr("prewatch-release-receipt.json", json.dumps(receipt))
+    raw = blob.getvalue()
+    a = {
+        "id": 7,
+        "name": "prewatch-release-receipt-v1",
+        "size_in_bytes": len(raw),
+        "expired": False,
+        "created_at": "2026-12-13T11:00:16Z",
+        "digest": "sha256:" + hashlib.sha256(raw).hexdigest(),
+        "workflow_run": {
+            "id": 99,
+            "repository_id": runtime.SOURCE_ID,
+            "head_repository_id": runtime.SOURCE_ID,
+            "head_branch": "main",
+            "head_sha": sha,
+        },
+    }
+    base = f"repos/{runtime.SOURCE_REPO}/actions"
+    responses = {
+        f"{base}/runs/99": json.dumps(run).encode(),
+        f"{base}/runs/99/artifacts?per_page=100": json.dumps(
+            {"total_count": 1, "artifacts": [a]}
+        ).encode(),
+        f"{base}/artifacts/7/zip": raw[:-1] + bytes([raw[-1] ^ 1]) if fault == "bytes" else raw,
+    }
+    monkeypatch.setattr(runtime, "gh_bytes", responses.__getitem__)
+    now = datetime(2026, 12, 13, 11, 4 if fault == "expired" else 1, tzinfo=UTC)
+    if reason:
+        with pytest.raises(ValueError, match=reason):
+            runtime.verified_release_receipt("99", sha, "98", index, archive, clock=lambda: now)
+    else:
+        assert runtime.verified_release_receipt(
+            "99", sha, "98", index, archive, clock=lambda: now
+        ) == (
+            receipt,
+            7,
+            a["digest"],
+        )
