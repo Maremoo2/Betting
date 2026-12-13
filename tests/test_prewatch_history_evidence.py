@@ -145,3 +145,18 @@ def test_untimed_original_requires_complete_result(monkeypatch):
     source = participation_fixture(monkeypatch, complete=False)
     with pytest.raises(ValueError, match="DNT_UNTIMED_PARTICIPATION_RACE_CONFLICT"):
         run_review(monkeypatch, [("6", "nc ag", "Tid ikke tatt", "Autostart")], participation=source)
+
+@pytest.mark.parametrize("status", ["B", "N"])
+def test_official_exhibition_is_excluded_from_five_actual_starts(monkeypatch, status):
+    rows = [("-", "54,8", status, "Mønstringsløp"), *[("1", "30,0", "1", "")] * 5]
+    result = run_review(monkeypatch, rows)
+    assert result["blocker"] is None
+    assert len(result["actual_starts"]) == 5
+    excluded, = result["excluded_trials"]
+    assert excluded["result_status"] == "EXCLUDED_EXHIBITION"
+    assert excluded["performance_qualified"] is False
+
+
+def test_exhibition_result_code_without_official_context_blocks(monkeypatch):
+    with pytest.raises(ValueError, match="DNT_RESULT_PROFILE_CONFLICT"):
+        run_review(monkeypatch, [("-", "54,8", "B", "")])

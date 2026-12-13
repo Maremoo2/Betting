@@ -136,6 +136,12 @@ def review_horse(horse, day, cutoff, load):
         official_time = "".join(cells[5].split())
         matches_raw = (int(cells[3]) == int(row["distance_raw"].split("/")[-1])
                        and official_time == "".join(row["km_time_raw"].split()))
+        if cells[0] in {"B", "N"} and re.search(r"\bMønstringsløp\b", intro, re.IGNORECASE):
+            if not matches_raw:
+                raise ValueError("DNT_RESULT_PROFILE_CONFLICT")
+            evidence.update(result_status="EXCLUDED_EXHIBITION", performance_qualified=False)
+            report["excluded_trials"].append(evidence)
+            continue
         if cells[0] == "Tid ikke tatt":
             evidence.update(placing=None, km_time=None, official_status=cells[0],
                             official_km_time_raw=cells[5], race_context=intro,
