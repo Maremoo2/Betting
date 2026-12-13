@@ -1,4 +1,5 @@
 """Synthetic admission contracts. Archived source acceptance is exercised separately."""
+from base64 import b64encode
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -8,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from hbi import admission_originals
+from hbi.admission_ingress import load_reviewed_evidence
 from hbi.cloud_run002_import import CATEGORY
 from hbi.cloud_run003_model import IndependentScratchEvidence, assess_and_run
 from hbi.horse_identity import AttestedHorseIdentity, ModelIdentityEvidence
@@ -113,6 +115,36 @@ def test_complete_active_cohort_uses_frozen_champion(cohort):
     assert set(record["p_win"]) == {"1", "2"}
     assert sum(record["p_win"].values()) == pytest.approx(1)
     assert record["identity_sources"]["1"][0]["history_original_sha256"] == proofs[0].history_original_sha256
+    assert not record["pit_certified"] and not record["bet_ready"]
+    assert store.fetch_table("shadow_tickets") == []
+
+
+def test_reviewed_bundle_reaches_existing_champion(cohort, tmp_path):
+    store, proofs, scratch = cohort
+
+    def original(uri, digest, observed, raw):
+        return {"uri": uri, "sha256": digest, "observed_at_utc": observed.isoformat(),
+                "body_b64": b64encode(raw).decode()}
+
+    path = tmp_path / "reviewed-bundle.json"
+    path.write_text(dumps({"schema": "REVIEWED_MODEL_EVIDENCE_BUNDLE_V1", "races": [{
+        "race_id": RACE,
+        "scratch": original(scratch.original_uri, scratch.original_sha256, scratch.observed_at, scratch.original),
+        "identities": [{
+            "registry": original(p.original_uri, p.original_sha256, p.observed_at, p.original),
+            "history": original(p.history_original_uri, p.history_original_sha256,
+                                p.history_completed_at, p.history_original),
+        } for p in proofs],
+    }]}))
+    evidence = load_reviewed_evidence(path, store, SOURCE, now=NOW)
+    result = assess_and_run(store, SOURCE, now=NOW, **evidence)
+    record = result["records"][0]
+    assert result["p_win_computed"] == 1
+    assert record["reasons"] == []
+    assert set(record["p_win"]) == {"1", "2"}
+    assert sum(record["p_win"].values()) == pytest.approx(1)
+    assert set(record["identity_sources"]) == {"1", "2"}
+    assert record["independent_scratch_sources"][0]["original_sha256"] == scratch.original_sha256
     assert not record["pit_certified"] and not record["bet_ready"]
     assert store.fetch_table("shadow_tickets") == []
 
