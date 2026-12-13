@@ -66,3 +66,33 @@ def test_ingress_preserves_reviewed_scratch_bytes(tmp_path, monkeypatch):
     assert scratch.is_usable(RACE, NOW)
     assert scratch.observed_at == OBSERVED
     assert result["identity_evidence"] == ()
+
+
+@pytest.mark.parametrize("wall_time,agrees", [("15:00:00", True), ("14:00:00", False)])
+def test_reviewed_atg_clock_must_match_canonical_start(tmp_path, monkeypatch, wall_time, agrees):
+    def source(role, uri, document):
+        raw = json.dumps(document).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        return ({"uri": uri, "sha256": digest, "observed_at_utc": OBSERVED.isoformat(),
+                 "body_b64": base64.b64encode(raw).decode()}, (role, uri, digest, OBSERVED))
+
+    history, history_pin = source("ATG_HISTORY", "https://www.atg.se/game", {
+        "races": [{"startTime": "2026-12-13T" + wall_time}],
+    })
+    registry, registry_pin = source("REGISTRY_BINDING", "https://example.org/registry", {
+        "race_id": RACE, "selection_id": "1", "horse_id": "reviewed-horse", "source": "fixture",
+        "source_version": "1", "atg_horse_id": 101, "snapshot_id": "exact-snapshot",
+        "history_original_sha256": history["sha256"],
+    })
+    monkeypatch.setattr(admission_originals, "_REVIEWED_RECEIPTS", frozenset({history_pin, registry_pin}))
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps({"schema": "REVIEWED_MODEL_EVIDENCE_BUNDLE_V1", "races": [
+        {"race_id": RACE, "identities": [{"registry": registry, "history": history}]},
+    ]}))
+    imported = [{"race_id": RACE, "source_ready": True}]
+    if not agrees:
+        with pytest.raises(ValueError, match="ADMISSION_INGRESS_ATG_START_CONFLICT"):
+            load_reviewed_evidence(path, Store(), imported, now=NOW)
+    else:
+        evidence, = load_reviewed_evidence(path, Store(), imported, now=NOW)["identity_evidence"]
+        assert evidence.snapshot_id == "exact-snapshot"

@@ -9,6 +9,7 @@ from pathlib import Path
 from .admission_originals import verified_original
 from .cloud_run003_model import IndependentScratchEvidence
 from .horse_identity import AttestedHorseIdentity, ModelIdentityEvidence
+from .providers.atg import AtgClient
 from .shadow import ShadowPolicy
 
 MAX_BUNDLE_BYTES = 16 * 1024 * 1024
@@ -61,7 +62,11 @@ def load_reviewed_evidence(path: Path, store, imported, *, now: datetime):
                 raise TypeError("ADMISSION_INGRESS_SCHEMA_INVALID")
             for pair in entry["identities"]:
                 registry, doc = _original(pair["registry"], "REGISTRY_BINDING", now, cutoff)
-                history, _ = _original(pair["history"], "ATG_HISTORY", now, cutoff)
+                history, history_doc = _original(pair["history"], "ATG_HISTORY", now, cutoff)
+                races = history_doc.get("races")
+                if (not isinstance(races, list) or len(races) != 1
+                        or AtgClient._parse_time(races[0].get("startTime")) != start):
+                    raise ValueError("ADMISSION_INGRESS_ATG_START_CONFLICT")
                 key = race_id, doc["selection_id"]
                 if doc["race_id"] != race_id or key in identities or doc["history_original_sha256"] != history[1]:
                     raise ValueError("ADMISSION_INGRESS_IDENTITY_BINDING_CONFLICT")
