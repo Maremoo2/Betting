@@ -289,7 +289,7 @@ def result(status, reason=""):
 
 def prepare_live(packet, envelope, *, expected_sha, read_rechecks, race_bytes, starts_bytes):
     """Prepare source-bound TEST rows and their last allowed submission time."""
-    from .phase_a_contract import adapt_ready_packet
+    from .phase_a_contract import adapt_ready_packet, validate_envelope
     from .phase_a_finalizer import evaluate_test_candidate
 
     require(callable(read_rechecks), "LIVE_RECHECK_READER_REQUIRED")
@@ -298,7 +298,11 @@ def prepare_live(packet, envelope, *, expected_sha, read_rechecks, race_bytes, s
         adapted = adapt_ready_packet(packet, expected_packet_sha256=expected_sha)
         deadline = min(adapted["deadline"], adapted["start"] - timedelta(minutes=4))
         require(datetime.now(UTC) < deadline, "LIVE_CUTOFF")
+        # Finish the draft/evidence gate before starting the 30-second
+        # roster, archive and Ledger recheck window.
+        validate_envelope(envelope, adapted)
         positions = positions_from_collector(packet, race_bytes, starts_bytes)
+        require(datetime.now(UTC) < deadline, "LIVE_CUTOFF")
         try:
             rechecks = read_rechecks(expected_sha)
         except PermissionError as exc:

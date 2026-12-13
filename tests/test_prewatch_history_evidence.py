@@ -11,7 +11,7 @@ CUTOFF = datetime(2026, 12, 12, 16, 46, tzinfo=UTC)
 HORSE = {"horseName": "Grude Ulla", "horseRegistrationNumber": "578001020180640"}
 
 
-def run_review(monkeypatch, results, *, unbound=()):
+def run_review(monkeypatch, results, *, unbound=(), participation=None):
     rows = [
         {"date": f"2026-11-{20-i:02d}", "race_type_raw": "", "km_time_raw": km,
          "official_race_uri": f"https://www.travsport.no/results/{i}#race-1", "race_number": 1,
@@ -22,6 +22,10 @@ def run_review(monkeypatch, results, *, unbound=()):
                       for row, data in zip(rows, results, strict=True)}
 
     def load(uri):
+        if uri == evidence.FORUS_PARTICIPATION_URI:
+            if participation is None:
+                raise FileNotFoundError(uri)
+            return participation
         if uri in results_by_url:
             _, km, status, intro = results_by_url[uri]
             original = f"{status}\n{km}\n{intro}".encode()
@@ -33,7 +37,7 @@ def run_review(monkeypatch, results, *, unbound=()):
 
     def result_row(text, *_):
         status, km, intro = text.split("\n")
-        return [status, "1", "Grude Ulla", "2040", "#", km], "VOLT", intro
+        return [status, "1", "Grude Ulla", "2040", "#", km], "AUTO", intro
 
     monkeypatch.setattr(evidence, "inspect_dnt_profile_history", lambda *a, **kw: {
         "prior_race_excerpts": rows, "unbound_rows": unbound, "current_or_future_excluded": [],
@@ -64,47 +68,28 @@ def test_unbound_rows_are_not_silently_dropped(monkeypatch):
 
 
 def test_untimed_actual_start_has_no_verified_placing_or_kilometre_time(monkeypatch):
-    monkeypatch.setattr(evidence, "_corroborate_untimed", lambda *args: {"sha256": "verified"})
-    rows = [("6", "nc ag", "Tid ikke tatt", ""), *[("1", "30,0", "1", "")] * 4]
-    result = run_review(monkeypatch, rows)
+    rows = [("6", "nc ag", "Tid ikke tatt", "Autostart"), *[("1", "30,0", "1", "")] * 4]
+    result = run_review(monkeypatch, rows, participation=participation_fixture(monkeypatch))
     assert result["blocker"] is None
     first = result["actual_starts"][0]
     assert first["result_status"] == "UNTIMED_START"
     assert first["placing"] is None
-    assert first["km_time"] is None
     assert first["profile_row"]["placing_raw"] == "6"
     assert first["km_time_status"] == "NOT_REPORTED"
 
 
-def test_untimed_start_rejects_unbound_race(monkeypatch):
-    with pytest.raises(ValueError, match="UNTIMED_RACE_SCOPE_UNVERIFIED"):
-        run_review(monkeypatch, [("6", "nc ag", "Tid ikke tatt", "")])
-
-
-@pytest.mark.parametrize("registration", [HORSE["horseRegistrationNumber"], "578001020180641"])
-def test_untimed_rikstoto_requires_same_ueln(registration):
-    row = {"official_race_uri": "https://www.travsport.no/travbaner/forus-travbane/results/2026-11-17#race-2",
-           "date": "2026-11-17", "race_number": 2, "historical_program_number_raw": "5",
-           "distance_raw": "5/2040", "km_time_raw": "nc ag", "placing_raw": "6"}
-    raw = json.dumps({"success": True, "result": {"isComplete": True, "startTime": "2026-11-17T19:00:00",
-        "results": [{"startNumber": 5, "horseRegistrationNumber": registration, "horseName": HORSE["horseName"],
-                     "distance": 2040, "kmTime": "nc ag", "place": 6}]}}).encode()
-
-    def load(uri):
-        return {"url": uri, "final_url": uri, "status": 200, "bytes": len(raw),
-                "sha256": hashlib.sha256(raw).hexdigest(), "observed_at": "2026-12-12T09:40:22+00:00"}, raw
-
-    if registration == HORSE["horseRegistrationNumber"]:
-        assert evidence._corroborate_untimed(row, "", registration, HORSE["horseName"], CUTOFF, load)
-    else:
-        with pytest.raises(ValueError, match="UNTIMED_CORROBORATION_RESULT_CONFLICT"):
-            evidence._corroborate_untimed(row, "", HORSE["horseRegistrationNumber"], HORSE["horseName"], CUTOFF, load)
-
-
-@pytest.mark.parametrize(("placing", "km"), [("-", "nc a"), ("3", "32,1"), ("3", "STR")])
-def test_untimed_label_alone_does_not_prove_start(monkeypatch, placing, km):
-    with pytest.raises(ValueError, match="DNT_RESULT_PROFILE_CONFLICT"):
-        run_review(monkeypatch, [(placing, km, "Tid ikke tatt", "")])
+@pytest.mark.parametrize(("placing", "km", "expected"), [
+    ("-", "nc a", "DNT_MISSING_TIME_PARTICIPATION_REVIEW_REQUIRED"),
+    ("3", "32,1", "DNT_MISSING_TIME_PROFILE_CONFLICT"),
+    ("3", "STR", "DNT_MISSING_TIME_PROFILE_CONFLICT"),
+])
+def test_untimed_label_alone_does_not_prove_start(monkeypatch, placing, km, expected):
+    result = run_review(monkeypatch, [("1", "31,0", "1", ""), (placing, km, "Tid ikke tatt", ""),
+                                    *[("1", "30,0", "1", "")] * 5])
+    assert result["blocker"] == expected
+    assert len(result["actual_starts"]) == 1
+    assert result["missing_time_result"]["km_time"] is None
+    assert not result["excluded_scratches"] and not result["excluded_trials"]
 
 
 @pytest.mark.parametrize(("day", "expected"), [
@@ -119,3 +104,44 @@ def test_unbound_record_only_ignored_if_strictly_older_than_five_resolved_starts
     reviewed = run_review(monkeypatch, [("1", "30,0", "1", "")] * 5,
                           unbound=[{"raw_cells": ["", "Leangen", day]}])
     assert reviewed["blocker"] == expected
+
+def participation_fixture(monkeypatch, *, registration=HORSE["horseRegistrationNumber"], complete=True):
+    raw = json.dumps({"success": True, "result": {"isComplete": complete, "startMethod": "A", "startTime": "2026-11-20T19:00:00",
+        "results": [{"startNumber": 1, "horseRegistrationNumber": registration,
+                     "horseName": HORSE["horseName"], "place": 6, "distance": 2040, "kmTime": "nc ag"}]}}).encode()
+    checksum = hashlib.sha256(raw).hexdigest()
+    monkeypatch.setattr(evidence, "FORUS_UNTIMED_URI", "https://www.travsport.no/results/0#race-1")
+    monkeypatch.setattr(evidence, "FORUS_PARTICIPATION_SHA", checksum)
+    return {"status": 200, "url": evidence.FORUS_PARTICIPATION_URI,
+            "final_url": evidence.FORUS_PARTICIPATION_URI, "bytes": len(raw), "sha256": checksum,
+            "observed_at": evidence.FORUS_PARTICIPATION_OBSERVED.isoformat()}, raw
+
+
+@pytest.mark.parametrize(("intro", "available"), [("Autostart", False), ("Mønstringsløp Autostart", True)])
+def test_untimed_start_requires_original_and_ordinary_race(monkeypatch, intro, available):
+    source = participation_fixture(monkeypatch)
+    result = run_review(monkeypatch, [("6", "nc ag", "Tid ikke tatt", intro)],
+                        participation=source if available else None)
+    assert not result["actual_starts"]
+    assert result["blocker"] == "DNT_MISSING_TIME_PARTICIPATION_REVIEW_REQUIRED"
+    assert result["missing_time_result"]["official_status"] == "Tid ikke tatt"
+
+
+def test_untimed_original_must_match_ueln(monkeypatch):
+    source = participation_fixture(monkeypatch, registration="578001020180641")
+    with pytest.raises(ValueError, match="DNT_UNTIMED_PARTICIPATION_RUNNER_CONFLICT"):
+        run_review(monkeypatch, [("6", "nc ag", "Tid ikke tatt", "Autostart")], participation=source)
+
+
+def test_untimed_original_bytes_match_independent_pin(monkeypatch):
+    meta, raw = participation_fixture(monkeypatch)
+    meta.update(bytes=len(raw)+1, sha256=hashlib.sha256(raw+b" ").hexdigest())
+    with pytest.raises(ValueError, match="DNT_UNTIMED_PARTICIPATION_ORIGINAL_CONFLICT"):
+        run_review(monkeypatch, [("6", "nc ag", "Tid ikke tatt", "Autostart")],
+                   participation=(meta, raw+b" "))
+
+
+def test_untimed_original_requires_complete_result(monkeypatch):
+    source = participation_fixture(monkeypatch, complete=False)
+    with pytest.raises(ValueError, match="DNT_UNTIMED_PARTICIPATION_RACE_CONFLICT"):
+        run_review(monkeypatch, [("6", "nc ag", "Tid ikke tatt", "Autostart")], participation=source)
