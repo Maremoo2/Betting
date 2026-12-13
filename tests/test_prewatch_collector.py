@@ -10,19 +10,22 @@ def test_queue_scope_preserves_unknown_races_for_importer_validation():
     orkla = f"RIKSTOTO:OR_NR_{day}:1"
     gallop = [f"RIKSTOTO:S2_NR_{day}:{n}" for n in range(1, 8)]
     unknown = f"RIKSTOTO:S2_NR_{day}:8"
-    scope = [orkla, *gallop, unknown]
-    report = {"scope": scope, "coverage_complete": False,
+    ambiguous = f"RIKSTOTO:SE_NR_{day}:1"
+    scope = [orkla, *gallop, unknown, ambiguous]
+    report = {"scope": scope, "coverage_complete": False, "date_oslo": day,
               "records": [{"race_id": race, "terminal_status": "SOURCE_READY"} for race in scope]}
     meetings = [
         {"meeting_id": f"OR_NR_{day}", "race_numbers": [1], "is_multi_track_product": False,
-         "listing_source": {"country": "NO", "sport_type": "T"}},
+         "source_date": day, "listing_source": {"meeting_id": f"OR_NR_{day}", "country": "NO", "sport_type": "T"}},
         {"meeting_id": f"S2_NR_{day}", "race_numbers": list(range(1, 8)), "is_multi_track_product": False,
-         "listing_source": {"country": "SE", "sport_type": "G"}},
+         "source_date": day, "listing_source": {"meeting_id": f"S2_NR_{day}", "country": "SE", "sport_type": "G"}},
+        {"meeting_id": f"SE_NR_{day}", "race_numbers": [1], "is_multi_track_product": False,
+         "source_date": day, "listing_source": {"meeting_id": f"SE_NR_{day}", "country": "SE"}},
     ]
 
     exclude_out_of_scope_races(report, meetings)
 
-    assert report["scope"] == [orkla, unknown]
+    assert report["scope"] == [orkla, unknown, ambiguous]
     assert len(report["records"]) == len(scope)
     assert not report["coverage_complete"]
     for row in report["records"][1:8]:

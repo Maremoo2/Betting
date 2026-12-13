@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,8 +29,19 @@ def exclude_out_of_scope_races(report: dict, meetings: list[dict]) -> None:
         numbers = meeting.get("race_numbers")
         if not isinstance(meeting_id, str) or not isinstance(numbers, list):
             continue
-        target = eligible if is_no_se_physical_trot(meeting) else excluded
-        target.update(f"RIKSTOTO:{meeting_id}:{number}" for number in numbers if type(number) is int)
+        race_ids = {f"RIKSTOTO:{meeting_id}:{number}" for number in numbers if type(number) is int}
+        listed = meeting.get("listing_source")
+        country = listed.get("country") if isinstance(listed, dict) else None
+        multi_track = meeting.get("is_multi_track_product")
+        if (isinstance(listed, dict) and listed.get("meeting_id") == meeting_id
+                and meeting.get("source_date") == report["date_oslo"]
+                and (multi_track is True or (multi_track is False
+                     and isinstance(country, str) and re.fullmatch(r"[A-Z]{2}", country)
+                     and listed.get("sport_type") in {"T", "G"}
+                     and not is_no_se_physical_trot(meeting)))):
+            excluded.update(race_ids)
+        else:
+            eligible.update(race_ids)
     outside = excluded - eligible
     for row in report["records"]:
         if row["race_id"] in outside:
@@ -53,7 +65,11 @@ def verify_publication(root: Path, day: str, *, clock):
     now = clock()
     report = classify_collector_scope(index, day=day, run_id=receipt["run_id"], now=now)
     if report["records"]:
-        exclude_out_of_scope_races(report, OriginalArchive(archive).manifest["meetings"])
+        source = OriginalArchive(archive)
+        try:
+            exclude_out_of_scope_races(report, source.manifest["meetings"])
+        finally:
+            source.zipped.close()
     observed = report["observed_at_utc"]
     if report["reason"] == STALE:
         # The classifier has already validated the date, run ID and clock.
