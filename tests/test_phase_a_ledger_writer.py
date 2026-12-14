@@ -464,3 +464,60 @@ def test_unscored_draft_does_not_start_fresh_rechecks(monkeypatch):
     report = write_live(ledger, packet, envelope, expected_sha=digest(packet), read_rechecks=forbidden)
     assert report["reason"] == "006A_MISSING_SCORE_EVIDENCE"
     assert ledger.attempts == 0
+
+def test_isolated_new_evaluation_reuses_original_batch(monkeypatch):
+    from hbi import phase_a_ledger_writer as writer
+
+    sheet = FakeIsolatedSpreadsheet(monkeypatch)
+    packet, envelope, validated, sha, positions = inputs()
+    deadline = datetime.now(UTC) + timedelta(seconds=30)
+    options = {"expected_sha": sha, "read_rechecks": lambda _: None, "race_bytes": b"", "starts_bytes": b""}
+    live = dict(validated)
+    monkeypatch.setattr(writer, "prepare_live", lambda *_, **__: (live, positions, deadline))
+    original = writer.plan_test(packet, envelope, live, sha, positions)
+    assert writer.write_isolated_sheets(sheet, packet, envelope, **options)["status"] == "WRITE_CONFIRMED"
+    live["evaluated_at_test_utc"] = (
+        writer.stamp(live["evaluated_at_test_utc"]) + timedelta(seconds=1)
+    ).isoformat()
+    later = writer.plan_test(packet, envelope, live, sha, positions)
+    assert {s: [writer.key(s, r) for r in rs] for s, rs in original.items()} == {
+        s: [writer.key(s, r) for r in rs] for s, rs in later.items()
+    }
+    assert writer.write_isolated_sheets(sheet, packet, envelope, **options)["status"] == "ALREADY_WRITTEN_VERIFIED"
+    changed = json.loads(json.dumps(envelope))
+    changed["draft"]["uncertainty"] = "Additional uncertainty."
+    live["draft_sha256"] = writer.digest(changed)
+    assert writer.write_isolated_sheets(sheet, packet, changed, **options)["reason"] == "TARGET_NOT_EMPTY"
+    live["draft_sha256"] = writer.digest(envelope)
+    sheet.raw["RunLog"][1][13] = "unexpected"
+    assert writer.write_isolated_sheets(sheet, packet, envelope, **options)["status"] == "VALIDATION_FAILED"
+    assert sheet.calls == 1
+
+
+@pytest.mark.parametrize("fault", [None, "approval", "race", "packet", "draft", "cap"])
+def test_manual_positive_entry_binds_exact_approval_and_cap(monkeypatch, fault):
+    from hbi import phase_a_ledger_writer as writer
+
+    sheet = FakeIsolatedSpreadsheet(monkeypatch)
+    packet, envelope, kwargs = _isolated_args(monkeypatch)
+    kwargs.update(approval="ONE_ATOMIC_PHASE_A_TEST_ONLY",
+                  race_id=packet["selected"]["metadata"]["ledger_race_id"],
+                  expected_envelope_sha=writer.digest(envelope))
+    if fault in {"approval", "race", "packet", "draft"}:
+        field = {"approval": "approval", "race": "race_id",
+                 "packet": "expected_sha", "draft": "expected_envelope_sha"}[fault]
+        kwargs[field] = "different"
+    if fault == "cap":
+        plan_test = writer.plan_test
+
+        def oversized(*args, **opts):
+            plan = plan_test(*args, **opts)
+            plan["RaceFieldSnapshots"] = plan["RaceFieldSnapshots"][:1] * 10
+            return plan
+
+        monkeypatch.setattr(writer, "plan_test", oversized)
+    actual = writer.submit_approved_isolated_test(sheet, packet, envelope, **kwargs)
+    assert actual["status"] == ("WRITE_CONFIRMED" if fault is None else "VALIDATION_FAILED")
+    if fault == "cap":
+        assert actual["reason"] == "ISOLATED_ROW_CAP_EXCEEDED"
+    assert sheet.calls == int(fault is None)

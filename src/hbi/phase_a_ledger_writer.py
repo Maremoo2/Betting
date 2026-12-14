@@ -103,7 +103,7 @@ def prepare_test(packet, envelope, expected_sha, rechecks, reference_time, posit
     return plan_test(packet, envelope, result, expected_sha, positions)
 
 
-def plan_test(packet, envelope, result, expected_sha, positions):
+def plan_test(packet, envelope, result, expected_sha, positions, *, recorded_at=None):
     """Pure mapping of already validated test input; not an independent finalizer.
 
     positions must provide explicit source-backed post/distance per listed runner.
@@ -155,7 +155,12 @@ def plan_test(packet, envelope, result, expected_sha, positions):
     require(scores == draft["champion_provisional"] and set(scores) == set(SCORES)
             and sum(scores.values()) == result["total_preview"]
             and result["classification_preview"] in ("A_WATCH", "BELOW_THRESHOLD"), "SCORE_BINDING")
-    ident = digest([race, run, result["evaluated_at_test_utc"]])[:24]
+    if recorded_at is not None:
+        # Reconstruct the already-written row, never set a historical write clock.
+        require(max(times).replace(microsecond=0) <= recorded_at <= now,
+                "RECORDED_EVALUATION_CLOCK_INVALID")
+        now = recorded_at
+    ident = digest(["PHASE_A_ISOLATED_TEST_V1", expected_sha, result["draft_sha256"]])[:24]
     aid, fid, rid = (p + ident for p in ("ASSESS_TEST_", "FIELD_TEST_", "RUN_TEST_"))
     observed = min(times)
     uri = receipts[0]["url"]
@@ -550,6 +555,13 @@ def write_isolated_sheets(spreadsheet, packet, envelope, *, expected_sha,
         )
         plan = plan_test(packet, envelope, validated, expected_sha, positions)
         raw = _isolated_grids(spreadsheet, "FORMULA")
+        require(sum(map(len, plan.values())) <= 13, "ISOLATED_ROW_CAP_EXCEEDED")
+        recorded = raw["RaceAssessments"][1]
+        if recorded[0] == plan["RaceAssessments"][0]["assessment_id"]:
+            plan = plan_test(packet, envelope, validated, expected_sha, positions,
+                             recorded_at=stamp(recorded[2]))
+        elif _isolated_inspect(raw, {sheet: [] for sheet in HEADERS}) != "FULL":
+            raise ValueError("TARGET_NOT_EMPTY")
         requests, expected = _isolated_batch_from_grids(plan, raw)
         before = _isolated_inspect(raw, expected)
         if before == "FULL":
@@ -581,4 +593,29 @@ def write_isolated_sheets(spreadsheet, packet, envelope, *, expected_sha,
     except (*transport_errors, *validation_errors):
         return result("READBACK_MISMATCH", "WRITE_STATUS_OR_FORMULA_UNVERIFIED")
     return result("WRITE_CONFIRMED", "ACK_UNKNOWN_READBACK_CONFIRMED" if ack_unknown else "")
+
+
+def submit_approved_isolated_test(
+    spreadsheet, packet, envelope, *, approval, race_id, expected_sha, expected_envelope_sha,
+    read_rechecks, race_bytes, starts_bytes,
+):
+    """Explicit manual TEST entry, invoked only by the authorized isolated operator.
+
+    Authorization, separate authenticated identities, and exclusive execution
+    are enforced by the operator's protected execution context. This entry does
+    not expose a workflow mode or create credentials.
+    """
+    try:
+        require(approval == "ONE_ATOMIC_PHASE_A_TEST_ONLY", "ISOLATED_WRITE_APPROVAL_REQUIRED")
+        require(packet["selected"]["metadata"]["ledger_race_id"] == race_id,
+                "ISOLATED_APPROVED_RACE_MISMATCH")
+        require(digest(packet) == expected_sha and digest(envelope) == expected_envelope_sha,
+                "ISOLATED_APPROVED_EVIDENCE_MISMATCH")
+    except (ValueError, KeyError, TypeError) as exc:
+        reason = str(exc)
+        return result("VALIDATION_FAILED", reason if reason.startswith("ISOLATED_")
+                      else "ISOLATED_APPROVAL_INPUT_INVALID")
+    return write_isolated_sheets(spreadsheet, packet, envelope, expected_sha=expected_sha,
+                                read_rechecks=read_rechecks, race_bytes=race_bytes,
+                                starts_bytes=starts_bytes)
 

@@ -66,3 +66,28 @@ Revoke by removing the environment access, WIF binding on the dedicated
 account, and TEST workbook sharing; revoke dedicated Collector token. Do not
 alter production reader. Closing draft PR is sufficient before merge. No
 migration, no scheduler, no secret values in code. This PR does not close HQ-07.
+
+## Separate positive isolated TEST entry
+
+The manual library entry is `submit_approved_isolated_test` in
+`phase_a_ledger_writer.py`. The operator supplies the exact physical race ID,
+packet SHA-256 and frozen Phase A envelope SHA-256 from the one-batch approval,
+plus the `ONE_ATOMIC_PHASE_A_TEST_ONLY` acknowledgement, pre-opened TEST workbook,
+official source bytes and existing independent live recheck reader. The
+acknowledgement records operator intent. The execution owner must supply the
+actual authorization in a protected, exclusive invocation with a dedicated
+TEST identity that can edit only the existing hash-locked TEST workbook.
+The accepted Collector preflight keeps its read-only credential and workflow.
+
+The existing writer enforces real-clock freshness, T−4, full roster, Champion
+evidence, finalizer, a maximum of 13 rows, exact schema and formula QA. Stable
+row keys bind the packet and frozen envelope. Re-entry after a confirmed write
+uses the stored evaluation time to reconstruct exact readback. A new evaluation
+does not change those keys. A different payload or occupied grid fails closed.
+An ambiguous write response triggers one exact readback, with no second batch.
+Protect the approval data and source bytes from public logs.
+
+The callable is ready for local review. Positive external invocation still
+requires verification of the protected operator context, authorized TEST Editor
+access, exact live inputs and all existing source and authority contracts. A TEST
+result carries no operational freeze or PIT authority.
