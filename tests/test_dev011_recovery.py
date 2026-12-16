@@ -456,3 +456,38 @@ def test_expired_original_without_cache_blocks_scorecard(tmp_path):
         assert report["missing_originals"][0]["reason"] == "EXPIRED_ORIGINAL_ARTIFACT"
         assert not (tmp_path / "export/scorecard/index.json").exists()
     assert api.downloads == []
+
+
+def test_closed_window_resumes_cancelled_run_and_preserves_missing_identity(tmp_path):
+    body, _ = model_archive()
+    source = artifact(10, 20, body)
+    source["workflow_run"]["head_sha"] = "a" * 40
+    run = {**source["workflow_run"], "id": 20, "workflow_id": 7, "run_attempt": 2,
+           "status": "completed", "conclusion": "cancelled", "created_at": source["created_at"]}
+
+    class WindowGitHub(FakeGitHub):
+        def get(self, endpoint):
+            if "/workflows/7/runs?" in endpoint:
+                assert "branch=main" in endpoint and "created=" in endpoint
+                assert "status=" not in endpoint
+                return json.dumps({"total_count": 1, "workflow_runs": [run]}).encode()
+            return super().get(endpoint)
+
+    api = WindowGitHub([source], {10: body})
+    root = tmp_path / "state"
+    scope = {"max_calls": 20, "workflow_id": 7, "start": "2026-12-01T01:00:00Z",
+                 "end": "2026-12-01T01:59:59Z"}
+    with Recovery(root, REPO) as recovery:
+        first = recovery.sync_window(api, **scope)
+        assert first["verified_downloads"] == [10]
+        assert first["inventory"]["runs"] == [20]
+    with Recovery(root, REPO) as recovery:
+        second = recovery.sync_window(api, **scope)
+        assert second["inventory"]["signature"] == first["inventory"]["signature"]
+        assert second["verified_downloads"] == [] and api.downloads == [10]
+        api.rows = []
+        third = recovery.sync_window(api, **scope)
+        assert third["inventory"]["selected_artifacts"] == []
+        assert recovery.state["entries"]["10"]["status"] == "VERIFIED"
+        assert recovery.state["entries"]["10"]["absent"] is True
+        assert third["progress"]["persistent_recovery_ready"] is False
