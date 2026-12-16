@@ -491,3 +491,95 @@ def test_closed_window_resumes_cancelled_run_and_preserves_missing_identity(tmp_
         assert recovery.state["entries"]["10"]["status"] == "VERIFIED"
         assert recovery.state["entries"]["10"]["absent"] is True
         assert third["progress"]["persistent_recovery_ready"] is False
+
+
+def closed_window_fixture(mode=None):
+    body, _ = model_archive()
+    source = artifact(10, 20, body)
+    source["workflow_run"]["head_sha"] = "a" * 40
+    run = {**source["workflow_run"], "id": 20, "workflow_id": 7, "run_attempt": 1,
+           "status": "completed", "conclusion": "success", "created_at": source["created_at"]}
+
+    class WindowGitHub(FakeGitHub):
+        run_reads = 0
+
+        def get(self, endpoint):
+            if "/workflows/7/runs?" in endpoint:
+                self.calls.append(endpoint)
+                self.remaining -= 1
+                self.run_reads += 1
+                item = {**run, "status": "in_progress"} if mode == "open" else run
+                return json.dumps({"total_count": 1, "workflow_runs": [item]}).encode()
+            if "/runs/20/artifacts?" in endpoint:
+                if mode == "missing_page":
+                    self.overrides[1] = {"total_count": 101, "artifacts": [source]}
+                elif mode == "wrong_parent":
+                    self.overrides[1] = {"total_count": 1, "artifacts": [
+                        {**source, "workflow_run": {**source["workflow_run"], "id": 21}},
+                    ]}
+                elif mode == "changed_readback" and self.run_reads == 2:
+                    self.overrides[1] = {"total_count": 0, "artifacts": []}
+            return super().get(endpoint)
+
+    api = WindowGitHub([source], {10: body})
+    scope = {"max_calls": 20, "workflow_id": 7, "start": "2026-12-01T01:00:00Z",
+             "end": "2026-12-01T01:59:59Z"}
+    return api, scope, body
+
+
+@pytest.mark.parametrize(("mode", "reason"), [
+    ("open", "WINDOW_RUN_IDENTITY_INVALID_OR_OPEN"),
+    ("missing_page", "WINDOW_PAGINATION_INCOMPLETE"),
+    ("wrong_parent", "WINDOW_ARTIFACT_PARENT_MISMATCH"),
+    ("changed_readback", "WINDOW_INVENTORY_READBACK_CHANGED"),
+])
+def test_closed_window_rejects_invalid_inventory_before_download(tmp_path, mode, reason):
+    api, scope, _ = closed_window_fixture(mode)
+    with Recovery(tmp_path / "state", REPO) as recovery:
+        with pytest.raises(ValueError, match=reason):
+            recovery.sync_window(api, **scope)
+        assert not recovery.state.get("closed_workflow_windows")
+        assert not recovery.state["entries"]
+        assert not recovery.report()["persistent_recovery_ready"]
+    assert api.downloads == []
+
+
+def test_closed_window_budget_stop_can_restart_without_redundant_zip_get(tmp_path):
+    api, scope, _ = closed_window_fixture()
+    root = tmp_path / "state"
+    # Four calls cover the first run and artifact reads, not the second sweep.
+    with Recovery(root, REPO) as recovery:
+        first = recovery.sync_window(api, **{**scope, "max_calls": 4})
+        assert first["terminal"] == "LOCAL_API_WINDOW_EXHAUSTED"
+        assert first["inventory"] is None
+        assert not recovery.state.get("closed_workflow_windows")
+    assert api.downloads == []
+    with Recovery(root, REPO) as recovery:
+        assert recovery.sync_window(api, **scope)["verified_downloads"] == [10]
+    with Recovery(root, REPO) as recovery:
+        assert recovery.sync_window(api, **scope)["verified_downloads"] == []
+    assert api.downloads == [10]
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_closed_window_cannot_carry_forward_old_global_reconciliation(tmp_path, missing):
+    api, scope, body = closed_window_fixture()
+    root = tmp_path / "state"
+    with Recovery(root, REPO) as recovery:
+        recovery.sync(api, max_calls=6, scan_pages=1)
+        assert recovery.sync(api, max_calls=6, scan_pages=1)["persistent_recovery_ready"]
+        assert recovery.state["previous_valid"] is not None
+        if missing:
+            api.rows = []
+        result = recovery.sync_window(api, **scope)
+        assert result["inventory"] is not None
+        assert result["progress"]["persistent_recovery_ready"] is False
+        assert recovery.state["reconciled"] is None
+        assert recovery.state["previous_valid"] is None
+        assert recovery.state["entries"]["10"]["absent"] is missing
+        assert recovery.state["entries"]["10"]["status"] == "VERIFIED"
+        assert recovery.read_blob(sha(body)) == body
+        report = recovery.export(tmp_path / "blocked")
+        assert not report["coverage_complete"]
+        assert not (tmp_path / "blocked/scorecard/index.json").exists()
+    assert api.downloads == [10]

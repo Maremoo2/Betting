@@ -374,6 +374,12 @@ class Recovery:
         budget = Budget(transport, max_calls)
         window_key = f"{workflow_id}:{start}:{end}"
         previous = self.state.get("closed_workflow_windows", {}).get(window_key)
+        # A window is not a fresh global inventory. Invalidate prior global
+        # readiness before any GET, including a deferred or interrupted scan.
+        # Keep every original, raw receipt and historical scan record intact.
+        self.state["reconciled"] = None
+        self.state["previous_valid"] = None
+        self.save()
         reason = "WINDOW_COMPLETE"
         downloaded = []
         inventory = None
