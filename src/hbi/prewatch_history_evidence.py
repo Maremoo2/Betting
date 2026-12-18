@@ -1,4 +1,4 @@
-"""Read back Norwegian full-field history from original HTTP captures.
+"""Read back Norwegian history and Swedish register history from original HTTP captures.
 
 The caller supplies authenticated Collector bytes and profile/result receipts.
 This review does not admit model inputs or certify PIT.
@@ -177,7 +177,7 @@ def review_horse(horse, day, cutoff, load):
     )
     return report
 
-def review_bridge(bridge, race_id, load, *, clock):
+def review_bridge(bridge, race_id, load, *, clock, swedish_evidence=None):
     """Verify the selected original and aggregate results without granting authority."""
     from datetime import timedelta
 
@@ -187,17 +187,20 @@ def review_bridge(bridge, race_id, load, *, clock):
     provider, meeting, number = race_id.split(":")
     day = meeting[-10:]
     if provider != "RIKSTOTO" or not re.fullmatch(r"[A-Z0-9]+_NR_\d{4}-\d{2}-\d{2}", meeting):
-        raise ValueError("NORWEGIAN_RIKSTOTO_RACE_ID_REQUIRED")
+        raise ValueError("RIKSTOTO_RACE_ID_REQUIRED")
     archive, checksum, scope = verify_publication(bridge, day, clock=clock)
     if race_id not in scope["scope"]:
         raise ValueError(scope["reason"])
     _, (race,) = prepare_source(archive, checksum, date_oslo=day, race_ids=[race_id])
-    if race.card.race["country"] != "NO":
-        raise ValueError("NORWEGIAN_RACE_REQUIRED")
+    country = race.card.race["country"]
+    if country != "NO" and (country != "SE" or swedish_evidence is None):
+        raise ValueError("SE_REGISTER_EVIDENCE_REQUIRED")
     cutoff = datetime.fromisoformat(race.card.race["start_time_utc"]) - timedelta(minutes=4)
     source = OriginalArchive(archive)
     try:
         raw = source.read(f"{source.prefix}meetings/{meeting}/starts.raw.json")
+        structured = (source.read(f"{source.prefix}meetings/{meeting}/structured_program.json")
+                      if country == "SE" else None)
     finally:
         source.zipped.close()
     if hashlib.sha256(raw).hexdigest() != race.payload["starts_original_sha256"]:
@@ -208,13 +211,25 @@ def review_bridge(bridge, race_id, load, *, clock):
     if not active or len(set(ids)) != len(ids):
         raise ValueError("COLLECTOR_REGISTRATION_CONFLICT")
 
-    reports = []
-    for row in active:
-        try:
-            reports.append(review_horse(row, day, cutoff, load))
-        except (KeyError, OSError, ValueError) as exc:
-            reports.append({"registration": row["horseRegistrationNumber"], "horse": row["horseName"],
-                            "actual_starts": [], "blocker": str(exc)})
+    if country == "SE":
+        from .prewatch_swedish_register import review_swedish_field
+
+        if hashlib.sha256(structured).hexdigest() != race.payload["structured_program_sha256"]:
+            raise ValueError("COLLECTOR_STRUCTURED_HASH_CONFLICT")
+        (program,) = (part["entrants"] for part in json.loads(structured)["races"]
+                      if part["race"]["race_number"] == int(number))
+        reports = review_swedish_field(roster, program, race.card.race, swedish_evidence, load,
+                                       cutoff=cutoff)
+        if clock() >= cutoff:
+            raise ValueError("SE_REVIEW_NOT_BEFORE_CUTOFF")
+    else:
+        reports = []
+        for row in active:
+            try:
+                reports.append(review_horse(row, day, cutoff, load))
+            except (KeyError, OSError, ValueError) as exc:
+                reports.append({"registration": row["horseRegistrationNumber"], "horse": row["horseName"],
+                                "actual_starts": [], "blocker": str(exc)})
     _, _, scope = verify_publication(bridge, day, clock=clock)
     if race_id not in scope["scope"]:
         raise ValueError(scope["reason"])
@@ -235,9 +250,13 @@ def main():
     parser.add_argument("race_id")
     parser.add_argument("sources", type=Path, help="Local profile and result bodies with receipts")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--swedish-evidence", type=Path, help="ATG URL and register profile slugs by program number")
     args = parser.parse_args()
 
     def load(uri):
+        if uri.startswith(("https://www.atg.se/", "https://www.breedly.com/")):
+            path = args.sources / source_key(uri)
+            return json.loads(path.with_suffix(".json").read_bytes()), path.with_suffix(".body").read_bytes()
         if uri == FORUS_PARTICIPATION_URI:
             original = args.sources / "forus-2026-11-17-r2-rikstoto.body"
             receipt = args.sources / "forus-2026-11-17-r2-rikstoto.receipt.json"
@@ -250,7 +269,9 @@ def main():
             path = args.sources / "results" / (source_key(uri) + ".html")
         return json.loads(path.with_suffix(".json").read_bytes()), path.read_bytes()
 
-    report = review_bridge(args.bridge, args.race_id, load, clock=lambda: datetime.now(UTC))
+    evidence = json.loads(args.swedish_evidence.read_bytes()) if args.swedish_evidence else None
+    report = review_bridge(args.bridge, args.race_id, load, clock=lambda: datetime.now(UTC),
+                           swedish_evidence=evidence)
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(report, stream, ensure_ascii=False, indent=2)
         stream.write("\n")

@@ -25,3 +25,20 @@ race, UELN, program number, placing, distance and raw missing-time marker,
 and retains both source receipts. An accepted row has no normalized
 kilometre time or DNT placing. Outside that evidenced scope an untimed row
 remains review-required and cannot be replaced with an older start.
+
+## Swedish register review
+
+Use `--swedish-evidence INDEX.json` to request register review on a Swedish race
+from the verified Collector bridge. The index contains the exact `atg_url` and
+a `profiles` object keyed by active program number with Breedly profile slugs.
+Supply original HTTP bodies as `SHA256(url).body` and matching
+`SHA256(url).json` receipts in SOURCES. Receipts record the requested and
+final URLs, HTTP status, byte count, SHA-256 and UTC observation time.
+Use the credential-free original responses and retain only captures permitted
+by the providers.
+
+The verifier reconciles the complete start list and scratches against Collector,
+then checks each active horse's ATG ID, Svensk Travsport profile link, register
+number, year, sex and parentage. A successful register review identifies the
+runners in the report. Swedish history still requires separate qualified original
+results in chronological order before Phase A can proceed.
