@@ -193,52 +193,6 @@ jobs:
               print("PILOT_STATE_RESTORE=RESTORED")
           PY
 
-      - name: Resume bounded DEV-011 original recovery
-        id: dev011_recovery
-        if: steps.gate.outputs.run == 'true' && steps.gate.outputs.execute == 'true' && steps.restore.outcome == 'success' && github.ref == 'refs/heads/main' && vars.HQ_PRIVATE_ARCHIVE_ROOT != ''
-        timeout-minutes: 5
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          HQ_PRIVATE_ARCHIVE_ROOT: ${{ vars.HQ_PRIVATE_ARCHIVE_ROOT }}
-        run: |
-          set -euo pipefail
-          recovery_root="data/dev011-recovery"
-          for window in $(seq 1 8); do
-            python -m hbi.dev011_recovery \
-              --root "$recovery_root" --repository "$GITHUB_REPOSITORY" \
-              sync --max-calls 12 --scan-pages 2 \
-              > dev011-recovery-progress.json
-            python - <<'PY'
-          import os
-          from pathlib import Path
-          from hbi.state_artifact import private_pilot_recovery
-          sha = private_pilot_recovery(
-              Path(os.environ["HQ_PRIVATE_ARCHIVE_ROOT"]),
-              Path("data/dev011-recovery"), publish=True,
-          )
-          print(f"DEV011_RECOVERY_CHECKPOINT=VERIFIED sha256={sha}")
-          PY
-          done
-          python -m hbi.dev011_recovery \
-            --root "$recovery_root" --repository "$GITHUB_REPOSITORY" \
-            export --target dev011-recovery-export \
-            > dev011-recovery-export.json
-
-      - name: Publish DEV-011 recovery progress
-        if: always() && steps.dev011_recovery.outcome != 'skipped'
-        uses: actions/upload-artifact@v4
-        with:
-          name: dev011-incremental-recovery-${{ github.run_id }}
-          path: |
-            dev011-recovery-progress.json
-            dev011-recovery-export.json
-            dev011-recovery-export/manifest.json
-            dev011-recovery-export/scorecard/source-unavailable.json
-          if-no-files-found: warn
-          retention-days: 30
-
       - name: Expose blocked state handoff and alert
         if: failure() && steps.restore.outcome == 'failure'
         run: |
@@ -777,6 +731,73 @@ jobs:
           if-no-files-found: ignore
           retention-days: 60
 
+      - name: Resume bounded DEV-011 original recovery
+        if: always() && steps.gate.outputs.run == 'true' && steps.gate.outputs.execute == 'true' && steps.restore.outcome == 'success' && github.ref == 'refs/heads/main' && github.event.repository.private && (github.repository == 'Maremoo2/Betting' || github.repository == 'Maremoo2/betting-hq-private-research') && vars.HQ_PRIVATE_ARCHIVE_ROOT != ''
+        timeout-minutes: 8
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HQ_PRIVATE_ARCHIVE_ROOT: ${{ vars.HQ_PRIVATE_ARCHIVE_ROOT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          recovery_root="data/dev011-recovery"
+          recovery=(python -m hbi.dev011_recovery --root "$recovery_root" --repository Maremoo2/Betting)
+          publish_checkpoint() {
+            python - <<'PY'
+          import os
+          from pathlib import Path
+          from hbi.state_artifact import private_pilot_recovery
+          sha = private_pilot_recovery(
+              Path(os.environ["HQ_PRIVATE_ARCHIVE_ROOT"]),
+              Path("data/dev011-recovery"), publish=True,
+          )
+          print(f"DEV011_RECOVERY_CHECKPOINT=VERIFIED sha256={sha}")
+          PY
+          }
+          "${recovery[@]}" sync-scheduled --max-calls 48 > "$RUNNER_TEMP/dev011-window.json"
+          "${recovery[@]}" sync --max-calls 12 --scan-pages 0 > "$RUNNER_TEMP/dev011-downloads.json"
+          publish_checkpoint
+          "${recovery[@]}" export-subset --target "$RUNNER_TEMP/dev011-subset" > "$RUNNER_TEMP/dev011-subset.json"
+          python - <<'PY'
+          import json
+          import os
+          import shutil
+          from pathlib import Path
+          from hbi.prospective_outcome_scorecard import evaluate_archive
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          staged = tmp / "dev011-subset"
+          receipt = json.loads((tmp / "dev011-subset.json").read_bytes())
+          if not receipt["verified_model_indexes"]:
+              print("DEV011_VERIFIED_SUBSET_MODEL_ORIGINALS_UNAVAILABLE")
+              raise SystemExit(0)
+          archive = Path("data/dev011-recovery/subset-results")
+          for previous in sorted(archive.glob("*/index.json")):
+              dest = staged / "results" / previous.parent.name
+              if not dest.exists():
+                  shutil.copytree(previous.parent, dest)
+          target = tmp / "dev011-subset-scorecard"
+          result = evaluate_archive(
+              models_root=staged / "models", prior_results_root=staged / "results",
+              coverage_manifest=staged / "manifest.json", output_dir=target, fetch_official=True,
+          )
+          # Preserve each changed scorecard and its original result receipts,
+          # plus the latest normal scorecard even when it is an incomplete subset.
+          previous_index = Path("data/dev011-recovery/subset-scorecard/index.json")
+          if previous_index.is_file():
+              old = json.loads(previous_index.read_bytes())
+              if old["records"] == result["records"]:
+                  raise SystemExit(0)
+          record_dir = archive / os.environ["GITHUB_RUN_ID"]
+          if not record_dir.exists():
+              shutil.copytree(target, record_dir)
+          latest = previous_index.parent
+          if latest.exists():
+              shutil.rmtree(latest)
+          shutil.copytree(target, latest)
+          PY
+          publish_checkpoint
+
   outcome-research:
     needs: source-pilot
     if: >-
@@ -929,8 +950,23 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
+          DEV011_PRIVATE_INCREMENTAL: ${{ github.ref == 'refs/heads/main' && github.event.repository.private && vars.HQ_PRIVATE_ARCHIVE_ROOT != '' }}
         run: |
           mkdir -p dev011-scorecard-models dev011-scorecard-results dev011-coverage
+          if [ "$DEV011_PRIVATE_INCREMENTAL" = "true" ]; then
+            python - <<'PY'
+          import json
+          from pathlib import Path
+          Path("dev011-coverage/manifest.json").write_text(json.dumps({
+              "schema": "DEV011_CUMULATIVE_COVERAGE_MANIFEST_V1",
+              "bet_authority": False, "coverage_complete": False,
+              "persistent_recovery_ready": False, "selected_artifacts": [],
+              "missing_originals": [{"reason": "GLOBAL_INVENTORY_NOT_RECONCILED"}],
+          }) + "\n")
+          PY
+            : > dev011-coverage/download-failures.tsv
+            exit 0
+          fi
           # This read-only cumulative sidecar shares the repository API budget
           # with the live state writer. Defer history, never truncate its cohort
           # or exhaust the remaining budget while trying to recover it.

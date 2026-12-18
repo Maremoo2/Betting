@@ -1,5 +1,12 @@
 # Betting HQ – master-roadmap og gjennomføringsstatus
 
+## DEV-011 · Operativ forskningsrecovery, 18. desember 2026
+
+- Main inkluderer #261 med lukket, verifisert GitHub-inventar. Den lokale akseptansen åpnet en kopi av checkpointet med 11 ZIP-er og la til 10 autentiske modell- og resultat-ZIP-er i neste lukkede vindu. Samme vindu ga null ZIP-GET etter omstart. DEV-009 kunne evaluere 5 modellpar og 5 WIN-tripler på 8 observerte løp i den verifiserte delkohorten. Det historiske 89-løpsscorecardet er en separat original. Full historisk nevner er ukjent.
+- Kandidaten legger kjøring med avgrenset API-budsjett etter kildefrys og PIT-sidecar. Den lagrer tidsvinduer, originaler og scorecard gjennom eksisterende privat checkpoint. DEV-009 kan rapportere den verifiserte delkohorten mens den globale dekningsporten fortsatt krever full originalavstemming.
+- GitHub bekrefter at Betting er offentlig. Automatisk privat lagring avventer en eiergodkjent, fungerende kjørevei i eksisterende privat runtime med lesetilgang til Betting-originalene. Privat PR #7 er fortsatt en frosset draft. Ingen manuell dispatch eller aktivering.
+- System Audit [50336625946](https://github.com/Maremoo2/Betting/actions/runs/50336625946) feilet på to rader med uoppgjort resultat etter fristen. Tidsintegritet og replay-paritet bestod. Historikkjobben i [50336626285](https://github.com/Maremoo2/Betting/actions/runs/50336626285) rapporterte SOURCE_UNRECOVERABLE.
+
 ## V1 · Automatisk markedsfri DRAFT-pilot 28. november 2026
 
 - Første CLI-pilot brukte ordinær [Collector-run 46156775577](https://github.com/Maremoo2/rikstoto-program-collector/actions/runs/46156775577). For Solvalla løp 12 analyserte den seks aktive hester, utelot den strøkne og bestod eksisterende 006A-validator kl. 15:56:39 Oslo, før cutoff 16:22:29. DRAFT-SHA-256 `a6dd47468afff847dc93ebf1edb98342d8dbaad2431a3339700e8d99a3a3ee33`. Foreløpig score 32/100. Ingen operativ frys eller Ledger-skriving.

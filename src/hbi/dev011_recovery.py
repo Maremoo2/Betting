@@ -26,6 +26,9 @@ from .mvp016_inventory_guard import OUTAGE_REASON, guard
 
 PAGE_SIZE = 100
 RESERVE = 100
+SOURCE_KIND = re.compile(
+    r"(collector-handoff|pit003a-collector-evidence|pit003a-source-receipts|pit003a-attestations)-([0-9]+)\Z"
+)
 
 
 def clock() -> str:
@@ -168,18 +171,19 @@ class Recovery:
             self.state["issues"].append(event)
         self.state["reconciled"] = None
 
-    def observe(self, page: dict, receipt: dict) -> None:
+    def observe(self, page: dict, receipt: dict, *, source_only: bool = False) -> None:
         """Discovery only: same inclusion rule as plan, no claim of completeness."""
         if not isinstance(page, dict) or not isinstance(page.get("artifacts"), list):
             raise ValueError("ARTIFACT_PAGE_INVALID")  # noqa: TRY004
-        entries = self.state["entries"]
+        entries = self.state.setdefault("source_entries", {}) if source_only else self.state["entries"]
+        pattern = SOURCE_KIND if source_only else KIND
         for item in page["artifacts"]:
             if not isinstance(item, dict):
                 self.issue("ARTIFACT_ROW_INVALID")
                 continue
             aid = item.get("id")
             known = entries.get(str(aid)) if type(aid) is int else None
-            match = KIND.fullmatch(str(item.get("name", "")))
+            match = pattern.fullmatch(str(item.get("name", "")))
             parent = item.get("workflow_run") or {}
             if not match or not isinstance(parent, dict) or parent.get("head_branch") != "main":
                 if known is not None:
@@ -196,8 +200,9 @@ class Recovery:
                 self.issue("ORIGINAL_ARTIFACT_DIGEST_INVALID", artifact_id=aid)
                 continue
             key = str(aid)
+            kind = match[1] if source_only else ("model" if match[1] == "bet-mvp-shadow" else "result")
             identity = {"artifact_id": aid, "source_run_id": run, "name": item["name"],
-                        "kind": "model" if match[1] == "bet-mvp-shadow" else "result",
+                        "kind": kind,
                         "created_at": item.get("created_at")}
             existing = entries.get(key)
             if existing is None:
@@ -406,7 +411,8 @@ class Recovery:
                                 or parent.get("head_branch") != "main"
                                 or parent.get("head_sha") != run.get("head_sha")):
                             raise ValueError("WINDOW_ARTIFACT_PARENT_MISMATCH")
-                        match = KIND.fullmatch(str(artifact.get("name", "")))
+                        match = (KIND.fullmatch(str(artifact.get("name", "")))
+                                 or SOURCE_KIND.fullmatch(str(artifact.get("name", ""))))
                         if match and int(match[2]) != run_id:
                             raise ValueError("WINDOW_TARGET_NAME_RUN_MISMATCH")
                         artifacts[aid] = (artifact, receipt)
@@ -421,29 +427,37 @@ class Recovery:
                 raise ValueError("WINDOW_INVENTORY_READBACK_CHANGED")
             selected = [aid for aid, (item, _) in sorted(artifacts.items())
                         if KIND.fullmatch(str(item.get("name", "")))]
+            sources = [aid for aid, (item, _) in sorted(artifacts.items())
+                       if SOURCE_KIND.fullmatch(str(item.get("name", "")))]
             run_ids = set(runs) | set(previous["runs"] if previous else [])
-            for row in self.state["entries"].values():
-                if row["source_run_id"] in run_ids and row["artifact_id"] not in selected:
+            visible = set(selected) | set(sources)
+            for row in self.recovery_rows():
+                if row["source_run_id"] in run_ids and row["artifact_id"] not in visible:
                     row["absent"] = True
                     self.issue("ORIGINAL_ABSENT_FROM_CLOSED_WINDOW", artifact_id=row["artifact_id"],
                                run=row["source_run_id"], window=window_key)
             for aid in selected:
                 item, receipt = artifacts[aid]
                 self.observe({"artifacts": [item]}, receipt)
+            for aid in sources:
+                item, receipt = artifacts[aid]
+                self.observe({"artifacts": [item]}, receipt, source_only=True)
             inventory = {
-                "workflow_id": workflow_id, "start": start, "end": end, "runs": sorted(runs),
+                "source_artifacts": sources, "workflow_id": workflow_id, "start": start, "end": end, "runs": sorted(runs),
                 "artifact_count": len(artifacts), "selected_artifacts": selected,
                 "signature": snapshots[0][0], "receipts": [evidence for _, evidence in snapshots],
             }
             self.state.setdefault("closed_workflow_windows", {})[window_key] = inventory
             self.save()
             self.verify_cache()
-            for aid in selected:
-                row = self.state["entries"].get(str(aid))
-                if row and row["status"] in {"PENDING", "UNAVAILABLE"} and not row["expired"]:
+            queue = [self.state["entries"][str(aid)] for aid in selected if str(aid) in self.state["entries"]]
+            queue.extend(self.state["source_entries"][str(aid)] for aid in sources
+                         if str(aid) in self.state.get("source_entries", {}))
+            for row in queue:
+                if row["status"] in {"PENDING", "UNAVAILABLE"} and not row["expired"]:
                     self.recover_one(budget, row)
                     if row["status"] == "VERIFIED":
-                        downloaded.append(aid)
+                        downloaded.append(row["artifact_id"])
         except (Deferred, APIError) as exc:
             reason = str(exc)
         result = {"window": window_key, "terminal": reason, "data_gets": budget.data_calls,
@@ -451,6 +465,85 @@ class Recovery:
                   "inventory": inventory,
                   "progress": self.report()}
         return result
+
+    def sync_scheduled(self, transport: Transport, *, max_calls: int) -> dict:
+        """Alternate a recent window with the historical cursor, rechecking old attempts."""
+        workflow = 401680811  # Betting CORE-003 shadow pilot.
+        if self.repository.casefold() != "maremoo2/betting":
+            raise ValueError("SCHEDULED_RECOVERY_REPOSITORY_MISMATCH")
+        floor = datetime(2026, 11, 2, tzinfo=UTC)  # First exact-name producer in main history.
+        interval = timedelta(minutes=30)
+        now = datetime.now(UTC)
+        latest = now.replace(minute=(now.minute // 30) * 30, second=0, microsecond=0) - 2 * interval
+        fmt = "%Y-%m-%dT%H:%M:%SZ"
+        schedule = self.state.setdefault("scheduled_window", {"cursor": floor.strftime(fmt)})
+        historical = bool(schedule.get("historical_next", True))
+        cursor = datetime.strptime(schedule["cursor"], fmt).replace(tzinfo=UTC)
+        start = min(cursor, latest) if historical else latest
+        end = start + interval - timedelta(seconds=1)
+        try:
+            result = self.sync_window(
+                transport, max_calls=max_calls, workflow_id=workflow,
+                start=start.strftime(fmt), end=end.strftime(fmt),
+            )
+        except ValueError as exc:
+            # Closed but unstable windows remain queued and retain prior evidence.
+            if not str(exc).startswith("WINDOW_"):
+                raise
+            result = {"terminal": str(exc), "inventory": None}
+        if historical and result["inventory"] is not None:
+            schedule["cursor"] = (start + interval if start < latest else floor).strftime(fmt)
+        schedule["historical_next"] = not historical
+        self.save()
+        return {"terminal": result["terminal"], "start": start.strftime(fmt), "end": end.strftime(fmt),
+                "verified_inventory": result["inventory"] is not None,
+                "historical_cursor": schedule["cursor"], "progress": self.report()}
+
+    def export_subset(self, target: Path) -> dict:
+        """Stage original-backed inputs for DEV-009 with explicitly incomplete coverage."""
+        progress = self.report()
+        target.mkdir(parents=True, exist_ok=False)
+        models, results = target / "models", target / "results"
+        models.mkdir()
+        results.mkdir()
+        report = {"schema": SCHEMA, "authority": "READ_ONLY_RESEARCH", "bet_authority": False,
+                  "coverage_complete": False, "persistent_recovery_ready": False,
+                  "all_ever_produced_originals_proven": False, "historical_denominator": None,
+                  "coverage_scope": "VERIFIED_RECOVERY_SUBSET_ONLY",
+                  "selected_artifacts": [], "missing_originals": []}
+        missing = []
+        cached = {}
+        for row in sorted(self.state["entries"].values(), key=lambda row: row["artifact_id"]):
+            try:
+                entry = self.historical_entry(row) if row.get("identity_receipt") else None
+            except (OSError, ValueError) as exc:
+                self.issue("HISTORICAL_IDENTITY_RECEIPT_UNVERIFIABLE", artifact_id=row["artifact_id"])
+                missing.append({"artifact_id": row["artifact_id"], "reason": str(exc)})
+                continue
+            if entry is None or row["status"] != "VERIFIED":
+                missing.append({"artifact_id": row["artifact_id"], "source_run_id": row["source_run_id"],
+                                "reason": row["status"] if entry else "IDENTITY_NOT_ATTESTED"})
+                continue
+            entry["identity_receipt"] = row["identity_receipt"]
+            entry["provider_inventory_present"] = not row["absent"] and not row["expired"]
+            original = self.path(row["zip_sha256"])
+            dest = (models if row["kind"] == "model" else results) / str(row["source_run_id"])
+            dest.mkdir()
+            with ZipFile(original) as bundle:
+                bundle.extractall(dest)
+            cached[row["artifact_id"]] = original
+            report["selected_artifacts"].append(entry)
+        report = finalize(report, models_root=models, results_root=results,
+                          verified_cached_archives=cached)
+        report["missing_originals"].extend(missing)
+        report["missing_originals"].append({"reason": "FULL_HISTORICAL_COVERAGE_UNKNOWN"})
+        report["coverage_complete"] = False
+        report["status"] = "INCOMPLETE_ORIGINAL_COVERAGE"
+        (target / "manifest.json").write_bytes(canonical(report) + b"\n")
+        self.save()
+        return {"originals_staged": len(cached), "verified_model_indexes": sum(
+            row["kind"] == "model" and row["status"] == "ORIGINAL_INDEX_AVAILABLE"
+            for row in report["selected_artifacts"]), "progress": progress}
 
     def recover_one(self, budget: Budget, row: dict) -> None:
         pin = row["archive_digest"]
@@ -490,8 +583,11 @@ class Recovery:
             row.pop("last_error", None)
         self.save()
 
+    def recovery_rows(self) -> list[dict]:
+        return [*self.state["entries"].values(), *self.state.get("source_entries", {}).values()]
+
     def verify_cache(self) -> None:
-        for row in self.state["entries"].values():
+        for row in self.recovery_rows():
             if row["status"] == "VERIFIED":
                 try:
                     if row["archive_digest"] != "sha256:" + row["zip_sha256"]:
@@ -516,7 +612,7 @@ class Recovery:
                 if not self.state["scan"]:
                     break  # At most one complete sweep per invocation.
             # No repeated GET for a verified ZIP; failures retry in later windows.
-            rows = sorted(self.state["entries"].values(),
+            rows = sorted(self.recovery_rows(),
                           key=lambda x: (x["attempts"], x["source_run_id"], x["artifact_id"]))
             for row in rows:
                 if row["status"] in {"PENDING", "UNAVAILABLE"} and not row["expired"] and not row["absent"]:
@@ -540,6 +636,8 @@ class Recovery:
                 "discovered_originals": len(rows), "states": dict(Counter(x["status"] for x in rows)),
                 "absent_from_last_valid_scan": sum(x["absent"] for x in rows),
                 "provider_expired": sum(x["expired"] for x in rows),
+                "source_receipt_states": dict(Counter(
+                    x["status"] for x in self.state.get("source_entries", {}).values())),
                 "inventory_reconciled_as_of_utc": reconciled["observed_at_utc"] if reconciled else None,
                 "retained_universe_count": len(reconciled["manifest"]["selected_artifacts"]) if reconciled else None,
                 "known_historical_universe_count": len(rows),
@@ -662,6 +760,10 @@ def main(argv: list[str] | None = None) -> int:
     window.add_argument("--workflow-id", type=int, required=True)
     window.add_argument("--start", required=True)
     window.add_argument("--end", required=True)
+    scheduled = sub.add_parser("sync-scheduled")
+    scheduled.add_argument("--max-calls", type=int, required=True)
+    subset = sub.add_parser("export-subset")
+    subset.add_argument("--target", type=Path, required=True)
     sub.add_parser("status")
     export = sub.add_parser("export")
     export.add_argument("--target", type=Path, required=True)
@@ -676,6 +778,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "sync-window":
             result = recovery.sync_window(GitHubCLI(), max_calls=args.max_calls,
                                           workflow_id=args.workflow_id, start=args.start, end=args.end)
+        elif args.command == "sync-scheduled":
+            result = recovery.sync_scheduled(GitHubCLI(), max_calls=args.max_calls)
+        elif args.command == "export-subset":
+            result = recovery.export_subset(args.target)
         elif args.command == "export":
             result = recovery.export(args.target, current_run_id=args.current_run_id)
         else:
