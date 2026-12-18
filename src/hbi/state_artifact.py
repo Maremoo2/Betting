@@ -529,7 +529,7 @@ def private_pilot_recovery(root: Path, target: Path, *, publish: bool = False) -
 
 def _verify_private_recovery_checkpoint(path: Path) -> None:
     try:
-        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as db:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
             if db.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
                 raise ValueError("CORE003_RECOVERY_DATABASE_INTEGRITY_FAILED")
             row = db.execute("SELECT body FROM checkpoint WHERE id=1").fetchone()

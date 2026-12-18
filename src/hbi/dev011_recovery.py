@@ -480,7 +480,8 @@ class Recovery:
         historical = bool(schedule.get("historical_next", True))
         cursor = datetime.strptime(schedule["cursor"], fmt).replace(tzinfo=UTC)
         start = min(cursor, latest) if historical else latest
-        end = start + interval - timedelta(seconds=1)
+        span = schedule.get("historical_span", 1800) if historical else 1800
+        end = start + timedelta(seconds=span - 1)
         try:
             result = self.sync_window(
                 transport, max_calls=max_calls, workflow_id=workflow,
@@ -492,7 +493,10 @@ class Recovery:
                 raise
             result = {"terminal": str(exc), "inventory": None}
         if historical and result["inventory"] is not None:
-            schedule["cursor"] = (start + interval if start < latest else floor).strftime(fmt)
+            schedule["cursor"] = (end + timedelta(seconds=1) if start < latest else floor).strftime(fmt)
+            schedule.pop("historical_span", None)
+        elif historical and result["terminal"] == "LOCAL_API_WINDOW_EXHAUSTED" and span > 1:
+            schedule["historical_span"] = span // 2
         schedule["historical_next"] = not historical
         self.save()
         return {"terminal": result["terminal"], "start": start.strftime(fmt), "end": end.strftime(fmt),

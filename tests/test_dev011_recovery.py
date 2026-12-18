@@ -587,12 +587,15 @@ def test_closed_window_cannot_carry_forward_old_global_reconciliation(tmp_path, 
         assert not (tmp_path / "blocked/scorecard/index.json").exists()
     assert api.downloads == [10]
 
-def test_scheduled_cursor_retries_unstable_window_and_alternates(tmp_path, monkeypatch):
+@pytest.mark.parametrize("budget_stop", [False, True])
+def test_scheduled_cursor_retries_unstable_window_and_alternates(tmp_path, monkeypatch, budget_stop):
     calls = []
 
     def window(self, transport, **kwargs):
         calls.append(kwargs)
         if len(calls) == 1:
+            if budget_stop:
+                return {"inventory": None, "terminal": "LOCAL_API_WINDOW_EXHAUSTED"}
             raise ValueError("WINDOW_INVENTORY_READBACK_CHANGED")
         return {"inventory": {}, "terminal": "WINDOW_COMPLETE"}
 
@@ -607,7 +610,8 @@ def test_scheduled_cursor_retries_unstable_window_and_alternates(tmp_path, monke
     assert not first["verified_inventory"]
     assert recent["start"] > first["start"]
     assert retried["start"] == first["start"]
-    assert retried["historical_cursor"] == "2026-11-02T00:30:00Z"
+    expected_minute = 15 if budget_stop else 30
+    assert retried["historical_cursor"] == f"2026-11-02T00:{expected_minute}:00Z"
     assert {call["workflow_id"] for call in calls} == {401680811}
 
 
