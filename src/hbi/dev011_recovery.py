@@ -15,9 +15,10 @@ import sqlite3
 import subprocess
 import tempfile
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol, Self
+from urllib.parse import urlencode
 from zipfile import BadZipFile, ZipFile
 
 from .dev011_coverage import KIND, SCHEMA, SHA256, checked_zip, finalize, plan, sha
@@ -321,6 +322,136 @@ class Recovery:
         self.state["scan_target"] = 0
         self.save()
 
+    def window_pages(
+        self, budget: Budget, endpoint: str, query: dict, key: str
+    ) -> tuple[dict[int, tuple[dict, dict]], list[dict]]:
+        items: dict[int, tuple[dict, dict]] = {}
+        receipts = []
+        expected = None
+        number = 1
+        while True:
+            url = f"{endpoint}?{urlencode({**query, 'per_page': PAGE_SIZE, 'page': number})}"
+            raw = budget.get(url)
+            receipt = {"sha256": self.blob(raw), "endpoint": url, "observed_at_utc": clock(),
+                       "page": number, "basis": "GITHUB_GET"}
+            page = json.loads(raw)
+            if not isinstance(page, dict):
+                raise TypeError("WINDOW_PAGE_INVALID")
+            total, rows = page.get("total_count"), page.get(key)
+            if (type(total) is not int or total < 0 or not isinstance(rows, list)
+                    or (expected is not None and total != expected)
+                    or (key == "workflow_runs" and total >= 1000)
+                    or len(rows) != min(PAGE_SIZE, max(0, total - (number - 1) * PAGE_SIZE))):
+                raise ValueError("WINDOW_PAGINATION_INCOMPLETE")
+            expected = total
+            receipts.append(receipt)
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise TypeError("WINDOW_ROW_INVALID")
+                identity = row.get("id")
+                if type(identity) is not int or identity <= 0 or identity in items:
+                    raise ValueError("WINDOW_DUPLICATE_OR_INVALID_ID")
+                items[identity] = (row, receipt)
+            if len(items) == expected:
+                return items, receipts
+            number += 1
+
+    def sync_window(
+        self, transport: Transport, *, max_calls: int, workflow_id: int, start: str, end: str
+    ) -> dict:
+        # Inclusive provider bounds, at whole-second precision. An uncompleted
+        # run can still publish another artifact, so it cannot seal a window.
+        fmt = "%Y-%m-%dT%H:%M:%SZ"
+        lower, upper = (datetime.strptime(value, fmt).replace(tzinfo=UTC) for value in (start, end))
+        if (workflow_id <= 0 or lower.year < 2026 or lower > upper
+                or upper >= datetime.now(UTC) or upper - lower >= timedelta(days=1)):
+            raise ValueError("INVALID_CLOSED_WORKFLOW_WINDOW")
+        base = f"repos/{self.repository}/actions"
+        query = {"branch": "main", "created": f"{start}..{end}"}
+        run_fields = ("id", "workflow_id", "run_attempt", "status", "conclusion", "created_at",
+                      "head_branch", "head_sha", "path")
+        artifact_fields = ("id", "name", "digest", "expired", "created_at", "expires_at", "workflow_run")
+        budget = Budget(transport, max_calls)
+        window_key = f"{workflow_id}:{start}:{end}"
+        previous = self.state.get("closed_workflow_windows", {}).get(window_key)
+        # A window is not a fresh global inventory. Invalidate prior global
+        # readiness before any GET, including a deferred or interrupted scan.
+        # Keep every original, raw receipt and historical scan record intact.
+        self.state["reconciled"] = None
+        self.state["previous_valid"] = None
+        self.save()
+        reason = "WINDOW_COMPLETE"
+        downloaded = []
+        inventory = None
+        try:
+            snapshots = []
+            for _ in range(2):
+                runs, receipts = self.window_pages(
+                    budget, f"{base}/workflows/{workflow_id}/runs", query, "workflow_runs"
+                )
+                artifacts = {}
+                for run_id, (run, _) in sorted(runs.items()):
+                    created = datetime.strptime(run["created_at"], fmt).replace(tzinfo=UTC)
+                    if (run.get("workflow_id") != workflow_id or run.get("head_branch") != "main"
+                            or run.get("status") != "completed" or not lower <= created <= upper
+                            or type(run.get("run_attempt")) is not int or run["run_attempt"] < 1):
+                        raise ValueError("WINDOW_RUN_IDENTITY_INVALID_OR_OPEN")
+                    listed, evidence = self.window_pages(
+                        budget, f"{base}/runs/{run_id}/artifacts", {}, "artifacts"
+                    )
+                    receipts.extend(evidence)
+                    for aid, (artifact, receipt) in listed.items():
+                        parent = artifact.get("workflow_run") or {}
+                        if (aid in artifacts or parent.get("id") != run_id
+                                or parent.get("head_branch") != "main"
+                                or parent.get("head_sha") != run.get("head_sha")):
+                            raise ValueError("WINDOW_ARTIFACT_PARENT_MISMATCH")
+                        match = KIND.fullmatch(str(artifact.get("name", "")))
+                        if match and int(match[2]) != run_id:
+                            raise ValueError("WINDOW_TARGET_NAME_RUN_MISMATCH")
+                        artifacts[aid] = (artifact, receipt)
+                signature = sha(canonical([
+                    [[r.get(field) for field in run_fields] for r, _ in
+                     (runs[n] for n in sorted(runs))],
+                    [[r.get(field) for field in artifact_fields] for r, _ in
+                     (artifacts[n] for n in sorted(artifacts))],
+                ]))
+                snapshots.append((signature, receipts))
+            if snapshots[0][0] != snapshots[1][0]:
+                raise ValueError("WINDOW_INVENTORY_READBACK_CHANGED")
+            selected = [aid for aid, (item, _) in sorted(artifacts.items())
+                        if KIND.fullmatch(str(item.get("name", "")))]
+            run_ids = set(runs) | set(previous["runs"] if previous else [])
+            for row in self.state["entries"].values():
+                if row["source_run_id"] in run_ids and row["artifact_id"] not in selected:
+                    row["absent"] = True
+                    self.issue("ORIGINAL_ABSENT_FROM_CLOSED_WINDOW", artifact_id=row["artifact_id"],
+                               run=row["source_run_id"], window=window_key)
+            for aid in selected:
+                item, receipt = artifacts[aid]
+                self.observe({"artifacts": [item]}, receipt)
+            inventory = {
+                "workflow_id": workflow_id, "start": start, "end": end, "runs": sorted(runs),
+                "artifact_count": len(artifacts), "selected_artifacts": selected,
+                "signature": snapshots[0][0], "receipts": [evidence for _, evidence in snapshots],
+            }
+            self.state.setdefault("closed_workflow_windows", {})[window_key] = inventory
+            self.save()
+            self.verify_cache()
+            for aid in selected:
+                row = self.state["entries"].get(str(aid))
+                if row and row["status"] in {"PENDING", "UNAVAILABLE"} and not row["expired"]:
+                    self.recover_one(budget, row)
+                    if row["status"] == "VERIFIED":
+                        downloaded.append(aid)
+        except (Deferred, APIError) as exc:
+            reason = str(exc)
+        result = {"window": window_key, "terminal": reason, "data_gets": budget.data_calls,
+                  "verified_downloads": downloaded,
+                  "inventory": inventory,
+                  "progress": self.report()}
+        return result
+
     def recover_one(self, budget: Budget, row: dict) -> None:
         pin = row["archive_digest"]
         if not pin:
@@ -526,6 +657,11 @@ def main(argv: list[str] | None = None) -> int:
     sync = sub.add_parser("sync")
     sync.add_argument("--max-calls", type=int, required=True)
     sync.add_argument("--scan-pages", type=int, default=1)
+    window = sub.add_parser("sync-window")
+    window.add_argument("--max-calls", type=int, required=True)
+    window.add_argument("--workflow-id", type=int, required=True)
+    window.add_argument("--start", required=True)
+    window.add_argument("--end", required=True)
     sub.add_parser("status")
     export = sub.add_parser("export")
     export.add_argument("--target", type=Path, required=True)
@@ -537,6 +673,9 @@ def main(argv: list[str] | None = None) -> int:
             result = recovery.report()
         elif args.command == "sync":
             result = recovery.sync(GitHubCLI(), max_calls=args.max_calls, scan_pages=args.scan_pages)
+        elif args.command == "sync-window":
+            result = recovery.sync_window(GitHubCLI(), max_calls=args.max_calls,
+                                          workflow_id=args.workflow_id, start=args.start, end=args.end)
         elif args.command == "export":
             result = recovery.export(args.target, current_run_id=args.current_run_id)
         else:
