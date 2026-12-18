@@ -199,14 +199,17 @@ def test_core003_workflow_restores_and_persists_bounded_recovery_sidecar():
     text = workflow.read_text()
     assert "private_pilot_recovery" in text
     step = text.split("- name: Resume bounded DEV-011 original recovery", 1)[1]
-    step = step.split("- name: Publish DEV-011 recovery progress", 1)[0]
+    step = step.split("  outcome-research:", 1)[0]
     assert "steps.restore.outcome == 'success'" in step
-    assert "sync --max-calls 12 --scan-pages 2" in step
-    assert "for window in $(seq 1 8)" in step
-    assert "export --target dev011-recovery-export" in step
+    assert "github.event.repository.private" in step
+    assert "sync-scheduled --max-calls 48" in step
+    assert "sync --max-calls 12 --scan-pages 0" in step
+    assert "export-subset --target" in step
+    assert "uses: actions/upload-artifact" not in step
+    assert text.index("Freeze read-only Champion") < text.index("Resume bounded DEV-011")
     assert "publish=True" in step
     assert "continue-on-error: true" in step
-    assert "GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}" in step
+    assert "GH_TOKEN: ${{ github.token }}" in step
 
 
 def test_concurrent_creation_and_late_old_run_discovery(tmp_path):
@@ -582,4 +585,46 @@ def test_closed_window_cannot_carry_forward_old_global_reconciliation(tmp_path, 
         report = recovery.export(tmp_path / "blocked")
         assert not report["coverage_complete"]
         assert not (tmp_path / "blocked/scorecard/index.json").exists()
+    assert api.downloads == [10]
+
+@pytest.mark.parametrize("budget_stop", [False, True])
+def test_scheduled_cursor_retries_unstable_window_and_alternates(tmp_path, monkeypatch, budget_stop):
+    calls = []
+
+    def window(self, transport, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            if budget_stop:
+                return {"inventory": None, "terminal": "LOCAL_API_WINDOW_EXHAUSTED"}
+            raise ValueError("WINDOW_INVENTORY_READBACK_CHANGED")
+        return {"inventory": {}, "terminal": "WINDOW_COMPLETE"}
+
+    monkeypatch.setattr(Recovery, "sync_window", window)
+    root = tmp_path / "checkpoint"
+    with Recovery(root, REPO) as recovery:
+        first = recovery.sync_scheduled(FakeGitHub([], {}), max_calls=48)
+    with Recovery(root, REPO) as recovery:
+        recent = recovery.sync_scheduled(FakeGitHub([], {}), max_calls=48)
+        retried = recovery.sync_scheduled(FakeGitHub([], {}), max_calls=48)
+    assert first["start"] == first["historical_cursor"] == "2026-11-02T00:00:00Z"
+    assert not first["verified_inventory"]
+    assert recent["start"] > first["start"]
+    assert retried["start"] == first["start"]
+    expected_minute = 15 if budget_stop else 30
+    assert retried["historical_cursor"] == f"2026-11-02T00:{expected_minute}:00Z"
+    assert {call["workflow_id"] for call in calls} == {401680811}
+
+
+def test_partial_export_preserves_global_block_and_verifies_cached_zip(tmp_path):
+    body, _ = model_archive()
+    source = artifact(10, 20, body)
+    api = FakeGitHub([source], {10: body})
+    with Recovery(tmp_path / "checkpoint", REPO) as recovery:
+        recovery.sync(api, max_calls=8, scan_pages=1)
+        summary = recovery.export_subset(tmp_path / "subset")
+    manifest = json.loads((tmp_path / "subset/manifest.json").read_bytes())
+    assert summary["verified_model_indexes"] == 1
+    assert manifest["historical_denominator"] is None
+    assert manifest["coverage_complete"] is False
+    assert inventory_status(manifest)[0] is False
     assert api.downloads == [10]
