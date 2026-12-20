@@ -219,7 +219,7 @@ def review_bridge(bridge, race_id, load, *, clock, swedish_evidence=None):
         (program,) = (part["entrants"] for part in json.loads(structured)["races"]
                       if part["race"]["race_number"] == int(number))
         reports = review_swedish_field(roster, program, race.card.race, swedish_evidence, load,
-                                       cutoff=cutoff)
+                                       cutoff=cutoff, pdf_sha256=race.payload["program_pdf_original_sha256"])
         if clock() >= cutoff:
             raise ValueError("SE_REVIEW_NOT_BEFORE_CUTOFF")
     else:
