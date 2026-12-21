@@ -143,12 +143,14 @@ def gh_bytes(endpoint):
     ).stdout
 
 
-def verified_bridge(run_id, root):
+def verified_bridge(run_id, root, *, source_sha=COLLECTOR_CODE):
     from zoneinfo import ZoneInfo
 
     from .collector_handoff import select_collector_run
 
     require(re.fullmatch(r"[0-9]{1,20}", run_id or ""), "COLLECTOR_RUN_INVALID")
+    require(isinstance(source_sha, str) and re.fullmatch(r"[a-f0-9]{40}", source_sha) is not None,
+            "COLLECTOR_SOURCE_SHA_INVALID")
     base = f"repos/{SOURCE_REPO}/actions"
     run = json.loads(gh_bytes(f"{base}/runs/{run_id}"))
     now = datetime.now(UTC)
@@ -157,7 +159,7 @@ def verified_bridge(run_id, root):
         run.get("id") == int(run_id)
         and (run.get("repository") or {}).get("id") == SOURCE_ID
         and (run.get("head_repository") or {}).get("id") == SOURCE_ID
-        and run.get("head_sha") == COLLECTOR_CODE
+        and run.get("head_sha") == source_sha
         and select_collector_run([run], {today}, now) is not None,
         "COLLECTOR_RUN_NOT_APPROVED",
     )
@@ -174,7 +176,7 @@ def verified_bridge(run_id, root):
         and a.get("expired") is False and link.get("id") == int(run_id)
         and link.get("repository_id") == SOURCE_ID
         and link.get("head_repository_id") == SOURCE_ID
-        and link.get("head_branch") == "main" and link.get("head_sha") == COLLECTOR_CODE
+        and link.get("head_branch") == "main" and link.get("head_sha") == source_sha
         and re.fullmatch(r"sha256:[0-9a-f]{64}", a.get("digest") or ""),
         "COLLECTOR_BRIDGE_METADATA_INVALID",
     )

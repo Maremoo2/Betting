@@ -91,3 +91,28 @@ def test_collector_pin_matches_reviewed_source_import():
     assert runtime.COLLECTOR_CODE == "49f92418dae5b6891a373a39e373550aee74375f"
     assert f"?ref={runtime.COLLECTOR_CODE}" in workflow
     assert "9be132da564714e774a55564a47384dd5269186c" not in workflow
+
+
+def test_verified_bridge_enforces_explicit_producer_sha_on_run_and_artifact(tmp_path, monkeypatch):
+    import json
+
+    from hbi import collector_handoff
+
+    sha = "a" * 40
+    wrong = "b" * 40
+    monkeypatch.setattr(collector_handoff, "select_collector_run", lambda *_: {})
+    run = {"id": 123, "head_sha": sha, "repository": {"id": runtime.SOURCE_ID},
+           "head_repository": {"id": runtime.SOURCE_ID}}
+    ref = {"id": 123, "repository_id": runtime.SOURCE_ID, "head_repository_id": runtime.SOURCE_ID,
+           "head_branch": "main", "head_sha": sha}
+    item = {"name": "prewatch-bridge-fallback", "id": 456, "size_in_bytes": 100,
+            "digest": "sha256:" + "c" * 64, "expired": False, "workflow_run": ref}
+    inventory = {"total_count": 1, "artifacts": [item]}
+    monkeypatch.setattr(runtime, "gh_bytes", lambda path: json.dumps(
+        inventory if path.endswith("per_page=100") else run
+    ).encode())
+    with pytest.raises(ValueError, match="COLLECTOR_RUN_NOT_APPROVED"):
+        runtime.verified_bridge("123", tmp_path, source_sha=wrong)
+    ref["head_sha"] = wrong
+    with pytest.raises(ValueError, match="COLLECTOR_BRIDGE_METADATA_INVALID"):
+        runtime.verified_bridge("123", tmp_path, source_sha=sha)
