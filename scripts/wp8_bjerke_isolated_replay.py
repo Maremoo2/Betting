@@ -26,8 +26,8 @@ from hbi.settlement_source_review import (
     physical_gate,
 )
 
-ZIP_SHA = "d45caa034d919b9c3e34a2b0e1b50fe15533fd55c8b812dbf25ec511d1149959"
-DB_SHA = "e1259c358e35246e321e8df97996f4e2bf406daa2ed94e7032a13cc879dc71ca"
+ZIP_SHA = "28474801d914b0860dffb1cc2c5145432d188bc0f1d6866a22ec2bcde949dc10"
+DB_SHA = "007992ab303a9687e46d3ba6665f74188dc0dc187db1cae0f1594d8d853733be"
 TICKET = "0a3d1cdf-b1bc-43c3-aee1-b520a231067a"
 RACE = "RIKSTOTO:BJ_NR_2026-11-03:8"
 
@@ -37,7 +37,7 @@ def replay(archive, root):
     db = root / "isolated.sqlite"
     with zipfile.ZipFile(archive) as z:
         matches = [m for m in z.infolist() if m.filename == "data/hbi.sqlite"]
-        need(len(matches) == 1 and matches[0].file_size == 876736512, "WP8_DB_MEMBER_INVALID")
+        need(len(matches) == 1 and matches[0].file_size == 876978176, "WP8_DB_MEMBER_INVALID")
         with z.open(matches[0]) as src, db.open("xb") as dest:
             shutil.copyfileobj(src, dest)
     need(sha_file(db) == DB_SHA, "WP8_ORIGINAL_DB_HASH_MISMATCH")
@@ -68,8 +68,8 @@ def replay(archive, root):
         raceday=bodies.get("day"), cached_winner=outcome["winner_selection_id"],
         source_attested=not gate, reviewed_no_auto_g1=scoped,
     )
-    result = {"schema": "WP8_BJERKE_ISOLATED_REPLAY_V1", "ticket_id": TICKET,
-              "state_artifact_id": 15730567205, "original_zip_sha256": ZIP_SHA,
+    result = {"schema": "WP9_BJERKE_ISOLATED_REPLAY_V1", "ticket_id": TICKET,
+              "state_artifact_id": 15748355518, "original_zip_sha256": ZIP_SHA,
               "original_database_sha256": DB_SHA, "receipts": receipts,
               "physical_gate": gate, "review": review, "production_written": False,
               "bet_authority": False, "isolated_changed_tickets": 0,
