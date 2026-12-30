@@ -229,6 +229,7 @@ jobs:
           ATG_RETENTION_APPROVAL: ${{ vars.HQ_ATG_ORIGINAL_RETENTION_APPROVAL }}
           ATG_PRIVATE_ROOT: ${{ vars.HQ_PRIVATE_ARCHIVE_ROOT }}
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          HQ_RES003_WIN_RETENTION_APPROVAL: ${{ vars.HQ_RES003_WIN_RETENTION_APPROVAL }}
         shell: bash
         run: |
           set -euo pipefail
@@ -253,6 +254,11 @@ jobs:
             args+=(--atg-original-dir "$target")
           else
             echo "ATG_ORIGINAL_RETENTION=DISABLED_OWNER_APPROVAL_REQUIRED"
+          fi
+          if [[ "$GITHUB_REF" == "refs/heads/main" && "$REPOSITORY_PRIVATE" == "true" && -n "$HQ_RES003_WIN_RETENTION_APPROVAL" && -n "$ATG_PRIVATE_ROOT" && -d "$ATG_PRIVATE_ROOT/res003-win" ]]; then
+            args+=(--res003-win-original-dir "$ATG_PRIVATE_ROOT/res003-win")
+          else
+            echo "RES003_WIN_ORIGINAL_RETENTION=UNAVAILABLE"
           fi
           python -m hbi.core_shadow_pilot \
             --db data/core003-pilot.sqlite \
@@ -433,11 +439,14 @@ jobs:
       - name: Freeze read-only Champion and CORE-004 reports for fixed cohort
         if: steps.gate.outputs.run == 'true' && steps.gate.outputs.execute == 'true' && success()
         shell: bash
+        env:
+          RES003_WIN_ROOT: ${{ github.ref == 'refs/heads/main' && github.event.repository.private && vars.HQ_RES003_WIN_RETENTION_APPROVAL != '' && vars.HQ_PRIVATE_ARCHIVE_ROOT || '' }}
         run: |
           # Assess each member of CORE-003's unchanged original cohort.
           # No provider calls, outcome selection, threshold changes, or betting.
           python - <<'PY'
           import json
+          import os
           import sqlite3
           import subprocess
           import sys
@@ -446,6 +455,7 @@ jobs:
 
           from hbi.bet_mvp_shadow import aware, select_fixed_cohort_races, sha256
           from hbi.collector_handoff import write_research_model_report
+          from hbi.res003 import attempt as attempt_res003
 
           source_path = Path('core003-pilot-report.json')
           db_path = Path('data/core003-pilot.sqlite')
@@ -579,6 +589,18 @@ jobs:
                   finally:
                       connection.close()
                   research_link_sha = sha256(link_path)
+                  # H uses the same frozen parent, not a fresh price or model.
+                  private_root = os.environ.get("RES003_WIN_ROOT")
+                  status = attempt_res003(
+                      parent=destination / "shadow.json", link_path=link_path,
+                      db=db_path, win_root=Path(private_root) / "res003-win" if private_root else None,
+                      cutoff=cutoff,
+                  )
+                  try:
+                      with (destination / "res003-status.json").open("x", encoding="utf-8") as stream:
+                          stream.write(json.dumps(status, allow_nan=False) + "\n")
+                  except OSError:
+                      print("RES003_STATUS_WRITE_BLOCKED", race_id)
               index['processed'].append({
                   'race_id': race_id,
                   'directory': destination.as_posix(),
@@ -1085,6 +1107,18 @@ jobs:
               --fetch-official
           else
             echo "::error::DEV009_CUMULATIVE_SCORECARD_SKIPPED_SOURCE_UNAVAILABLE"
+          fi
+
+      - name: Evaluate stored RES-003 originals separately (NO BET)
+        if: always()
+        continue-on-error: true
+        run: |
+          if [ -f dev009-outcome-scorecards/index.json ]; then
+            python -m hbi.res003 --models-root dev011-scorecard-models \
+              --scorecard dev009-outcome-scorecards/index.json \
+              --out dev009-outcome-scorecards/res003-readback.json
+          else
+            echo "RES003_READBACK_BLOCKED_DEV009_SOURCE_UNAVAILABLE"
           fi
 
       - name: Export research ledger from current and archived originals (NO BET)

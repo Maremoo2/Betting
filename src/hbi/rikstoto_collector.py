@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -42,12 +43,16 @@ class RikstotoCollector:
         capability_probe: bool = False,
         letrot_client: LeTrotClient | None = None,
         atg_original_dir: Path | None = None,
+        res003_win_original_dir: Path | None = None,
+        res003_win_approval: str = "",
     ):
         self.clock = clock or (lambda: datetime.now(UTC))
         self.capability_probe = capability_probe
         self.letrot_client = letrot_client or LeTrotClient()
         self.last_capability = None
         self.atg_original_dir = atg_original_dir
+        self.res003_win_original_dir = res003_win_original_dir
+        self.res003_win_approval = res003_win_approval
         # Per-run hash/timestamp receipts only; never archive private raw bodies.
         self.source_receipts: dict[tuple[str, str], dict[str, object]] = {}
         self.store = store
@@ -765,7 +770,9 @@ class RikstotoCollector:
             "T": self.client.triple_odds,
         }
         calls = tuple(
-            (product, fetchers[product](raceday_key, race_number))
+            (product, fetchers[product](raceday_key, race_number, retain_raw_body=True)
+             if product == "V" and self.res003_win_original_dir is not None
+             else fetchers[product](raceday_key, race_number))
             for product in ("V", "P", "TV", "T")
             if product in enabled
         )
@@ -783,6 +790,17 @@ class RikstotoCollector:
                 fetch=fetch,
                 observed_at=snapshot_at,
             )
+            if product == "V" and self.res003_win_original_dir is not None and fetch.success:
+                from .res003 import retain_win_receipt
+                try:
+                    retain_win_receipt(
+                        self.store, self.res003_win_original_dir, self.res003_win_approval,
+                        race_id=race_id, fetch=fetch, observed_at=snapshot_at,
+                    )
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error):
+                    # Preserve unchanged baseline collection; RES-003 fails closed
+                    # without an exact private receipt. Never print original bytes.
+                    self.source_receipts[(race_id, product)]["res003_archive_status"] = "BLOCKED"
         return inserted, failures
 
     def collect_due(self, now: datetime | None = None) -> CollectionSummary:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 from collections import Counter
 from collections.abc import Callable
@@ -342,9 +343,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--execute", action="store_true", help="Fetch real source data, no bets")
     parser.add_argument("--atg-original-dir", type=Path,
                         help="Retain exact ATG HTTP bodies and receipts in an isolated local directory")
+    parser.add_argument("--res003-win-original-dir", type=Path,
+                        help="Existing authorized private WIN archive only")
     args = parser.parse_args(argv)
     if args.atg_original_dir is not None and not args.execute:
         parser.error("--atg-original-dir requires --execute")
+    res003_approval = os.environ.get("HQ_RES003_WIN_RETENTION_APPROVAL", "")
+    if args.res003_win_original_dir is not None and (not args.execute or not res003_approval):
+        parser.error("RES003_WIN_PRIVATE_ARCHIVE_APPROVAL_REQUIRED")
     path = Path(args.db)
     if not path.is_file():
         parser.error("Pilot SQLite database missing; initialize isolated DB first")
@@ -355,7 +361,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.execute:
         from .rikstoto_collector import RikstotoCollector
 
-        collector = RikstotoCollector(store, atg_original_dir=args.atg_original_dir)
+        collector = RikstotoCollector(
+            store, atg_original_dir=args.atg_original_dir,
+            res003_win_original_dir=args.res003_win_original_dir,
+            res003_win_approval=res003_approval,
+        )
     result = run_pilot(
         store=store, collector=collector, now=datetime.now(UTC),
         clock=lambda: datetime.now(UTC), horizon_minutes=args.horizon_minutes,
