@@ -69,7 +69,7 @@ def _read(path: Path) -> tuple[dict, str]:
     raw = path.read_bytes()
     value = json.loads(raw)
     if not isinstance(value, dict):
-        raise ValueError("DATA_BLOCKED:ORIGINAL_INVALID")
+        raise TypeError("DATA_BLOCKED:ORIGINAL_INVALID")
     return value, digest(raw)
 
 
@@ -90,7 +90,7 @@ def retain_win_receipt(store, root: Path, approval: str, *, race_id: str, fetch,
     from .providers.rikstoto import OriginalBytesFetchResult
 
     if not isinstance(fetch, OriginalBytesFetchResult):
-        raise ValueError("MARKET_BLOCKED:WIN_ORIGINAL_NOT_RETAINED")
+        raise TypeError("MARKET_BLOCKED:WIN_ORIGINAL_NOT_RETAINED")
     if root.is_symlink() or not root.is_dir() or root.stat().st_mode & 0o077:
         raise ValueError("MARKET_BLOCKED:PRIVATE_WIN_ROOT_REQUIRED")
     receipt_sha = archive_win(root, fetch, race_id=race_id, approval_id=approval)
@@ -154,7 +154,7 @@ def _win_original(db: Path, root: Path | None, model: dict, active: list[dict]) 
     raw_rows = (envelope.get("result") if isinstance(envelope, dict)
                 and envelope.get("success") is True else None)
     if not isinstance(raw_rows, list):
-        raise ValueError("MARKET_BLOCKED:WIN_ORIGINAL_RESPONSE_INVALID")
+        raise TypeError("MARKET_BLOCKED:WIN_ORIGINAL_RESPONSE_INVALID")
     by_number = {}
     for row in raw_rows:
         sid = str(row["startNumber"])
