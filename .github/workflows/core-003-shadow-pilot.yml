@@ -715,6 +715,34 @@ jobs:
               raise SystemExit("BET_MVP_FIXED_COHORT_INCOMPLETE_REPORTS")
           PY
 
+      # Separate model-only research lane; never passed to canonical models,
+      # PIT, RES-003 or the existing Ledger/outcome-scorecard consumers.
+      - name: Admit Rikstoto-first aggregate research (separate NO BET)
+        id: rikstoto_research_admission
+        if: steps.gate.outputs.run == 'true' && steps.gate.outputs.execute == 'true' && github.ref == 'refs/heads/main' && success()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          python -m hbi.norwegian_research_admission \
+            --db data/core003-pilot.sqlite \
+            --collector pit003a-collector-archive \
+            --origin pit003a-collector-archive/provenance.json \
+            --source-report core003-pilot-report.json \
+            --handoff collector-handoff.json \
+            --source-sha "$GITHUB_SHA" \
+            --out rikstoto-first-research-admission.json
+
+      - name: Upload separate Rikstoto-first research candidates (NO BET)
+        if: steps.rikstoto_research_admission.outcome == 'success' && always()
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: rikstoto-first-research-admission-${{ github.run_id }}
+          path: rikstoto-first-research-admission.json
+          if-no-files-found: ignore
+          retention-days: 60
+
       # PIT-003A is a source-only sidecar, never a replacement for CORE-003.
       # GitHub cron is best-effort. Late jobs explicitly record MISSED_T4.
       - name: Capture race-relative original T-4 receipts (research only)
@@ -1406,3 +1434,4 @@ jobs:
           path: ${{ runner.temp }}/release003-clock-2/
           if-no-files-found: error
           retention-days: 21
+
